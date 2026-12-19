@@ -59,48 +59,131 @@ func entryTopLevelHasData(entry *WeeklyLedgerEntry) bool {
 	return len(entry.ByModel) > 0
 }
 
-// upgradePreProvenanceEntry performs a one-time upgrade of a pre-source-separation
-// WeeklyLedgerEntry (where Runtime, LegacyBaseline, and Unattributed are all nil).
-// Any 5-minute buckets already recorded inside that same week are attributed to Runtime,
-// and ONLY the non-bucketed remainder is frozen into Unattributed so subsequent post-upgrade
-// RecordUsage calls NEVER reduce Unattributed.
-// Returns true if the entry was upgraded from legacy schema.
-func upgradePreProvenanceEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*TimeBucket) bool {
-	if entry == nil || entry.Runtime != nil || entry.LegacyBaseline != nil || entry.Unattributed != nil {
-		return false
+func addWeeklySources(a, b *WeeklySourceLedger) *WeeklySourceLedger {
+	out := &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+	addOne := func(src *WeeklySourceLedger) {
+		if src == nil {
+			return
+		}
+		out.UsedMicroUSD += src.UsedMicroUSD
+		out.Requests += src.Requests
+		out.Failed += src.Failed
+		out.InputTokens += src.InputTokens
+		out.OutputTokens += src.OutputTokens
+		out.CacheReadTokens += src.CacheReadTokens
+		out.CacheWriteTokens += src.CacheWriteTokens
+		out.ReasoningTokens += src.ReasoningTokens
+		for i := 0; i < 7; i++ {
+			out.DailyMicroUSD[i] += src.DailyMicroUSD[i]
+		}
+		for mName, ms := range src.ByModel {
+			if ms == nil {
+				continue
+			}
+			agg := out.ByModel[mName]
+			if agg == nil {
+				agg = &ModelUsageStats{Model: mName}
+				out.ByModel[mName] = agg
+			}
+			agg.Requests += ms.Requests
+			agg.Failed += ms.Failed
+			agg.InputTokens += ms.InputTokens
+			agg.OutputTokens += ms.OutputTokens
+			agg.CacheReadTokens += ms.CacheReadTokens
+			agg.CacheWriteTokens += ms.CacheWriteTokens
+			agg.ReasoningTokens += ms.ReasoningTokens
+			agg.CostMicroUSD += ms.CostMicroUSD
+		}
 	}
-	if !entryTopLevelHasData(entry) {
-		entry.Runtime = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
-		return false
+	addOne(a)
+	addOne(b)
+	return out
+}
+
+func topLevelAsWeeklySource(entry *WeeklyLedgerEntry) *WeeklySourceLedger {
+	out := &WeeklySourceLedger{
+		UsedMicroUSD:     entry.UsedMicroUSD,
+		Requests:         entry.Requests,
+		Failed:           entry.Failed,
+		InputTokens:      entry.InputTokens,
+		OutputTokens:     entry.OutputTokens,
+		CacheReadTokens:  entry.CacheReadTokens,
+		CacheWriteTokens: entry.CacheWriteTokens,
+		ReasoningTokens:  entry.ReasoningTokens,
+		DailyMicroUSD:    entry.DailyMicroUSD,
+		ByModel:          make(map[string]*ModelUsageStats, len(entry.ByModel)),
+	}
+	for mName, ms := range entry.ByModel {
+		if ms != nil {
+			cp := *ms
+			out.ByModel[mName] = &cp
+		}
+	}
+	return out
+}
+
+// upgradeV1WeeklyEntry performs a one-time v1 -> v2 schema migration of a WeeklyLedgerEntry.
+// It handles EVERY prior v1 format:
+//   - Pre-provenance v1 (Runtime, LegacyBaseline, Unattributed all nil)
+//   - Intermediate v1 (where Unattributed held the un-deducted pre-upgrade total alongside
+//     pre-upgrade 5-minute buckets, plus any runtime calls recorded while running intermediate v1)
+//   - Already-split v1 (idempotent: max(existingRuntime, bucketAgg) preserves exact Runtime/Unattributed)
+//
+// LegacyBaseline is left untouched; Runtime + Unattributed are split once against same-week
+// buckets so Runtime >= max(existingRuntime, bucketAgg) (clamped to nonLegacy) and Unattributed
+// holds ONLY the frozen non-bucketed remainder.
+func upgradeV1WeeklyEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*TimeBucket) {
+	if entry == nil {
+		return
+	}
+
+	var existingRT, nonLegacy *WeeklySourceLedger
+	if entry.Runtime == nil && entry.LegacyBaseline == nil && entry.Unattributed == nil {
+		if !entryTopLevelHasData(entry) {
+			entry.Runtime = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+			return
+		}
+		existingRT = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+		nonLegacy = topLevelAsWeeklySource(entry)
+	} else {
+		if entry.Runtime != nil {
+			existingRT = cloneWeeklySource(entry.Runtime)
+			if existingRT.ByModel == nil {
+				existingRT.ByModel = make(map[string]*ModelUsageStats)
+			}
+		} else {
+			existingRT = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+		}
+		nonLegacy = addWeeklySources(existingRT, entry.Unattributed)
 	}
 
 	weekStart := entry.WeekStart
 	weekEnd := weekStart + 7*24*3600
 
-	rt := &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+	bucketAgg := &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
 	for _, b := range preUpgradeBuckets {
 		if b == nil || b.StartTS < weekStart || b.StartTS >= weekEnd {
 			continue
 		}
-		rt.UsedMicroUSD += b.CostMicroUSD
-		rt.Requests += b.Success
-		rt.Failed += b.Failed
-		rt.InputTokens += b.InputTokens
-		rt.OutputTokens += b.OutputTokens
-		rt.CacheReadTokens += b.CacheReadTokens
-		rt.CacheWriteTokens += b.CacheWriteTokens
-		rt.ReasoningTokens += b.ReasoningTokens
+		bucketAgg.UsedMicroUSD += b.CostMicroUSD
+		bucketAgg.Requests += b.Success
+		bucketAgg.Failed += b.Failed
+		bucketAgg.InputTokens += b.InputTokens
+		bucketAgg.OutputTokens += b.OutputTokens
+		bucketAgg.CacheReadTokens += b.CacheReadTokens
+		bucketAgg.CacheWriteTokens += b.CacheWriteTokens
+		bucketAgg.ReasoningTokens += b.ReasoningTokens
 		if dayIdx := int((b.StartTS - weekStart) / (24 * 3600)); dayIdx >= 0 && dayIdx < 7 {
-			rt.DailyMicroUSD[dayIdx] += b.CostMicroUSD
+			bucketAgg.DailyMicroUSD[dayIdx] += b.CostMicroUSD
 		}
 		for mName, ms := range b.ByModel {
 			if ms == nil {
 				continue
 			}
-			agg := rt.ByModel[mName]
+			agg := bucketAgg.ByModel[mName]
 			if agg == nil {
 				agg = &ModelUsageStats{Model: mName}
-				rt.ByModel[mName] = agg
+				bucketAgg.ByModel[mName] = agg
 			}
 			agg.Requests += ms.Requests
 			agg.Failed += ms.Failed
@@ -113,12 +196,18 @@ func upgradePreProvenanceEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*Ti
 		}
 	}
 
-	// Clamp bucketed runtime totals so Runtime never exceeds the entry's recorded totals.
-	minI64 := func(a, b int64) int64 {
-		if a < b {
-			return a
+	pickRuntime := func(total, curRT, bVal int64) int64 {
+		v := curRT
+		if bVal > v {
+			v = bVal
 		}
-		return b
+		if v > total {
+			v = total
+		}
+		if v < 0 {
+			return 0
+		}
+		return v
 	}
 	subClamp := func(total, sub int64) int64 {
 		if total > sub {
@@ -126,64 +215,74 @@ func upgradePreProvenanceEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*Ti
 		}
 		return 0
 	}
-	rt.UsedMicroUSD = minI64(rt.UsedMicroUSD, entry.UsedMicroUSD)
-	rt.Requests = minI64(rt.Requests, entry.Requests)
-	rt.Failed = minI64(rt.Failed, entry.Failed)
-	rt.InputTokens = minI64(rt.InputTokens, entry.InputTokens)
-	rt.OutputTokens = minI64(rt.OutputTokens, entry.OutputTokens)
-	rt.CacheReadTokens = minI64(rt.CacheReadTokens, entry.CacheReadTokens)
-	rt.CacheWriteTokens = minI64(rt.CacheWriteTokens, entry.CacheWriteTokens)
-	rt.ReasoningTokens = minI64(rt.ReasoningTokens, entry.ReasoningTokens)
+
+	newRT := &WeeklySourceLedger{
+		UsedMicroUSD:     pickRuntime(nonLegacy.UsedMicroUSD, existingRT.UsedMicroUSD, bucketAgg.UsedMicroUSD),
+		Requests:         pickRuntime(nonLegacy.Requests, existingRT.Requests, bucketAgg.Requests),
+		Failed:           pickRuntime(nonLegacy.Failed, existingRT.Failed, bucketAgg.Failed),
+		InputTokens:      pickRuntime(nonLegacy.InputTokens, existingRT.InputTokens, bucketAgg.InputTokens),
+		OutputTokens:     pickRuntime(nonLegacy.OutputTokens, existingRT.OutputTokens, bucketAgg.OutputTokens),
+		CacheReadTokens:  pickRuntime(nonLegacy.CacheReadTokens, existingRT.CacheReadTokens, bucketAgg.CacheReadTokens),
+		CacheWriteTokens: pickRuntime(nonLegacy.CacheWriteTokens, existingRT.CacheWriteTokens, bucketAgg.CacheWriteTokens),
+		ReasoningTokens:  pickRuntime(nonLegacy.ReasoningTokens, existingRT.ReasoningTokens, bucketAgg.ReasoningTokens),
+		ByModel:          make(map[string]*ModelUsageStats),
+	}
 	for i := 0; i < 7; i++ {
-		rt.DailyMicroUSD[i] = minI64(rt.DailyMicroUSD[i], entry.DailyMicroUSD[i])
+		newRT.DailyMicroUSD[i] = pickRuntime(nonLegacy.DailyMicroUSD[i], existingRT.DailyMicroUSD[i], bucketAgg.DailyMicroUSD[i])
 	}
 
 	unattr := &WeeklySourceLedger{
-		UsedMicroUSD:     subClamp(entry.UsedMicroUSD, rt.UsedMicroUSD),
-		Requests:         subClamp(entry.Requests, rt.Requests),
-		Failed:           subClamp(entry.Failed, rt.Failed),
-		InputTokens:      subClamp(entry.InputTokens, rt.InputTokens),
-		OutputTokens:     subClamp(entry.OutputTokens, rt.OutputTokens),
-		CacheReadTokens:  subClamp(entry.CacheReadTokens, rt.CacheReadTokens),
-		CacheWriteTokens: subClamp(entry.CacheWriteTokens, rt.CacheWriteTokens),
-		ReasoningTokens:  subClamp(entry.ReasoningTokens, rt.ReasoningTokens),
+		UsedMicroUSD:     subClamp(nonLegacy.UsedMicroUSD, newRT.UsedMicroUSD),
+		Requests:         subClamp(nonLegacy.Requests, newRT.Requests),
+		Failed:           subClamp(nonLegacy.Failed, newRT.Failed),
+		InputTokens:      subClamp(nonLegacy.InputTokens, newRT.InputTokens),
+		OutputTokens:     subClamp(nonLegacy.OutputTokens, newRT.OutputTokens),
+		CacheReadTokens:  subClamp(nonLegacy.CacheReadTokens, newRT.CacheReadTokens),
+		CacheWriteTokens: subClamp(nonLegacy.CacheWriteTokens, newRT.CacheWriteTokens),
+		ReasoningTokens:  subClamp(nonLegacy.ReasoningTokens, newRT.ReasoningTokens),
 		ByModel:          make(map[string]*ModelUsageStats),
 	}
 
-	// Discard any bucket model not present in entry.ByModel so Runtime never invents models.
-	for mName := range rt.ByModel {
-		if entry.ByModel[mName] == nil {
-			delete(rt.ByModel, mName)
-		}
-	}
-
-	for mName, em := range entry.ByModel {
-		if em == nil {
+	for mName, nm := range nonLegacy.ByModel {
+		if nm == nil {
 			continue
 		}
-		rm := rt.ByModel[mName]
-		if rm != nil {
-			rm.CostMicroUSD = minI64(rm.CostMicroUSD, em.CostMicroUSD)
-			rm.Requests = minI64(rm.Requests, em.Requests)
-			rm.Failed = minI64(rm.Failed, em.Failed)
-			rm.InputTokens = minI64(rm.InputTokens, em.InputTokens)
-			rm.OutputTokens = minI64(rm.OutputTokens, em.OutputTokens)
-			rm.CacheReadTokens = minI64(rm.CacheReadTokens, em.CacheReadTokens)
-			rm.CacheWriteTokens = minI64(rm.CacheWriteTokens, em.CacheWriteTokens)
-			rm.ReasoningTokens = minI64(rm.ReasoningTokens, em.ReasoningTokens)
+		var er, bm ModelUsageStats
+		if cur := existingRT.ByModel[mName]; cur != nil {
+			er = *cur
 		}
-		var rc, rr, rf, ri, ro, rcr, rcw, rre int64
-		if rm != nil {
-			rc, rr, rf, ri, ro, rcr, rcw, rre = rm.CostMicroUSD, rm.Requests, rm.Failed, rm.InputTokens, rm.OutputTokens, rm.CacheReadTokens, rm.CacheWriteTokens, rm.ReasoningTokens
+		if b := bucketAgg.ByModel[mName]; b != nil {
+			bm = *b
 		}
-		uc := subClamp(em.CostMicroUSD, rc)
-		ur := subClamp(em.Requests, rr)
-		uf := subClamp(em.Failed, rf)
-		ui := subClamp(em.InputTokens, ri)
-		uo := subClamp(em.OutputTokens, ro)
-		ucr := subClamp(em.CacheReadTokens, rcr)
-		ucw := subClamp(em.CacheWriteTokens, rcw)
-		ure := subClamp(em.ReasoningTokens, rre)
+		rc := pickRuntime(nm.CostMicroUSD, er.CostMicroUSD, bm.CostMicroUSD)
+		rr := pickRuntime(nm.Requests, er.Requests, bm.Requests)
+		rf := pickRuntime(nm.Failed, er.Failed, bm.Failed)
+		ri := pickRuntime(nm.InputTokens, er.InputTokens, bm.InputTokens)
+		ro := pickRuntime(nm.OutputTokens, er.OutputTokens, bm.OutputTokens)
+		rcr := pickRuntime(nm.CacheReadTokens, er.CacheReadTokens, bm.CacheReadTokens)
+		rcw := pickRuntime(nm.CacheWriteTokens, er.CacheWriteTokens, bm.CacheWriteTokens)
+		rre := pickRuntime(nm.ReasoningTokens, er.ReasoningTokens, bm.ReasoningTokens)
+		if rc > 0 || rr > 0 || rf > 0 || ri > 0 || ro > 0 || rcr > 0 || rcw > 0 || rre > 0 {
+			newRT.ByModel[mName] = &ModelUsageStats{
+				Model:            mName,
+				Requests:         rr,
+				Failed:           rf,
+				InputTokens:      ri,
+				OutputTokens:     ro,
+				CacheReadTokens:  rcr,
+				CacheWriteTokens: rcw,
+				ReasoningTokens:  rre,
+				CostMicroUSD:     rc,
+			}
+		}
+		uc := subClamp(nm.CostMicroUSD, rc)
+		ur := subClamp(nm.Requests, rr)
+		uf := subClamp(nm.Failed, rf)
+		ui := subClamp(nm.InputTokens, ri)
+		uo := subClamp(nm.OutputTokens, ro)
+		ucr := subClamp(nm.CacheReadTokens, rcr)
+		ucw := subClamp(nm.CacheWriteTokens, rcw)
+		ure := subClamp(nm.ReasoningTokens, rre)
 		if uc > 0 || ur > 0 || uf > 0 || ui > 0 || uo > 0 || ucr > 0 || ucw > 0 || ure > 0 {
 			unattr.ByModel[mName] = &ModelUsageStats{
 				Model:            mName,
@@ -199,19 +298,17 @@ func upgradePreProvenanceEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*Ti
 		}
 	}
 
-	// Preserve existing DailyMicroUSD losslessly across Runtime and Unattributed without double-counting.
 	if sourceHasData(unattr) {
 		for i := 0; i < 7; i++ {
-			unattr.DailyMicroUSD[i] = subClamp(entry.DailyMicroUSD[i], rt.DailyMicroUSD[i])
+			unattr.DailyMicroUSD[i] = subClamp(nonLegacy.DailyMicroUSD[i], newRT.DailyMicroUSD[i])
 		}
 		entry.Unattributed = unattr
 	} else {
-		rt.DailyMicroUSD = entry.DailyMicroUSD
+		newRT.DailyMicroUSD = nonLegacy.DailyMicroUSD
 		entry.Unattributed = nil
 	}
-	entry.Runtime = rt
+	entry.Runtime = newRT
 	syncWeeklyTotals(entry)
-	return true
 }
 
 // ensureWeeklyRuntime guarantees entry.Runtime is initialized. If entry is still in
@@ -219,7 +316,7 @@ func upgradePreProvenanceEntry(entry *WeeklyLedgerEntry, preUpgradeBuckets []*Ti
 // placed in Unattributed rather than misattributed to Runtime.
 func ensureWeeklyRuntime(entry *WeeklyLedgerEntry) *WeeklySourceLedger {
 	if entry.Runtime == nil && entry.LegacyBaseline == nil && entry.Unattributed == nil {
-		upgradePreProvenanceEntry(entry, nil)
+		upgradeV1WeeklyEntry(entry, nil)
 	}
 	if entry.Runtime == nil {
 		entry.Runtime = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
@@ -399,114 +496,4 @@ func buildLegacyWeeklySource(lu *LegacyUsageState, weekStart, resetsAt int64, fo
 		src.CacheReadTokens = sumCR
 	}
 	return src
-}
-
-// projectNonTimestampedWeeklyItems reads the frozen non-bucketed weekly sources
-// (LegacyBaseline and Unattributed) directly without ever subtracting post-upgrade Runtime buckets.
-func projectNonTimestampedWeeklyItems(tok *TokenRecord, entry *WeeklyLedgerEntry) []LegacyWeeklyUsageItem {
-	if tok == nil || entry == nil {
-		return nil
-	}
-	items := make([]LegacyWeeklyUsageItem, 0, 2)
-	buildItem := func(source string, src *WeeklySourceLedger) LegacyWeeklyUsageItem {
-		modelsOut := make([]ModelUsageStats, 0, len(src.ByModel))
-		for _, ms := range src.ByModel {
-			if ms != nil && (ms.CostMicroUSD > 0 || ms.Requests > 0 || ms.InputTokens > 0 || ms.OutputTokens > 0 || ms.CacheReadTokens > 0) {
-				modelsOut = append(modelsOut, *ms)
-			}
-		}
-		return LegacyWeeklyUsageItem{
-			TokenID:          tok.ID,
-			SeqID:            tok.SeqID,
-			TokenName:        tok.Name,
-			WeekStart:        entry.WeekStart,
-			Source:           source,
-			Requests:         src.Requests,
-			InputTokens:      src.InputTokens,
-			OutputTokens:     src.OutputTokens,
-			CacheReadTokens:  src.CacheReadTokens,
-			CacheWriteTokens: src.CacheWriteTokens,
-			CostMicroUSD:     src.UsedMicroUSD,
-			Models:           modelsOut,
-		}
-	}
-	if sourceHasData(entry.LegacyBaseline) {
-		items = append(items, buildItem("legacy_migration", entry.LegacyBaseline))
-	}
-	if sourceHasData(entry.Unattributed) {
-		items = append(items, buildItem("unattributed", entry.Unattributed))
-	}
-	return items
-}
-
-// archivePreviousWeek archives previous-week daily totals and per-token non-timestamped
-// weekly summaries from weekly into a cloned/updated WeeklyHistory. Used identically by
-// ALL week-replacement entry points (RecordUsage AND ImportLegacyPolicyState stage/apply).
-func archivePreviousWeek(
-	currentWeekStart int64,
-	existing *WeeklyHistory,
-	tokens map[string]*TokenRecord,
-	weekly map[string]*WeeklyLedgerEntry,
-) *WeeklyHistory {
-	prevWeekStart := currentWeekStart - 7*24*3600
-	var aggregated [7]int64
-	foundPrev := false
-	archivedLegacy := make([]LegacyWeeklyUsageItem, 0)
-
-	for id, entry := range weekly {
-		if entry == nil || entry.WeekStart != prevWeekStart {
-			continue
-		}
-		foundPrev = true
-		for i := 0; i < 7; i++ {
-			aggregated[i] += entry.DailyMicroUSD[i]
-		}
-		if tok := tokens[id]; tok != nil {
-			archivedLegacy = append(archivedLegacy, projectNonTimestampedWeeklyItems(tok, entry)...)
-		}
-	}
-	if !foundPrev {
-		return cloneWeeklyHistory(existing)
-	}
-	if existing == nil || existing.WeekStart < prevWeekStart {
-		return &WeeklyHistory{
-			WeekStart:     prevWeekStart,
-			DailyMicroUSD: aggregated,
-			LegacyWeekly:  archivedLegacy,
-		}
-	}
-	out := cloneWeeklyHistory(existing)
-	if out.WeekStart == prevWeekStart && len(archivedLegacy) > 0 {
-		seen := make(map[string]struct{}, len(out.LegacyWeekly))
-		for _, it := range out.LegacyWeekly {
-			seen[it.TokenID+"|"+it.Source] = struct{}{}
-		}
-		for _, it := range archivedLegacy {
-			key := it.TokenID + "|" + it.Source
-			if _, ok := seen[key]; !ok {
-				out.LegacyWeekly = append(out.LegacyWeekly, it)
-				seen[key] = struct{}{}
-			}
-		}
-	}
-	return out
-}
-
-func cloneWeeklyHistory(in *WeeklyHistory) *WeeklyHistory {
-	if in == nil {
-		return nil
-	}
-	cp := *in
-	if len(in.LegacyWeekly) > 0 {
-		cp.LegacyWeekly = make([]LegacyWeeklyUsageItem, len(in.LegacyWeekly))
-		for i, item := range in.LegacyWeekly {
-			icp := item
-			if len(item.Models) > 0 {
-				icp.Models = make([]ModelUsageStats, len(item.Models))
-				copy(icp.Models, item.Models)
-			}
-			cp.LegacyWeekly[i] = icp
-		}
-	}
-	return &cp
 }

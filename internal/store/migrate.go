@@ -367,30 +367,18 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				s.tokensByHash[finalRec.KeyHash] = &finalRec
 			}
 			nowWeekStart, _ := WeekBounds(s.now())
-			if len(importedLegacyBaselines) > 0 && nowWeekStart == weekStart {
-				// Archive any live previous-week entries BEFORE replacing them with current-week entries.
-				s.previousWeek = archivePreviousWeek(weekStart, s.previousWeek, s.tokens, s.weekly)
+			dropped, diverged := s.publishImportedWeeklyBaselinesLocked(weekStart, nowWeekStart, importedLegacyBaselines)
+			if dropped > 0 {
+				if res.ImportedUsage >= dropped {
+					res.ImportedUsage -= dropped
+				} else {
+					res.ImportedUsage = 0
+				}
+				res.SkippedWindowUsage += dropped
+				res.SkippedUsage += dropped
 			}
-			for id, baseline := range importedLegacyBaselines {
-				// Never publish a pre-rollover baseline if the weekly boundary advanced during disk write.
-				if nowWeekStart > weekStart {
-					continue
-				}
-				live := s.weekly[id]
-				if live != nil && live.WeekStart > weekStart {
-					continue
-				}
-				if live == nil || live.WeekStart != weekStart {
-					live = &WeeklyLedgerEntry{
-						WeekStart: weekStart,
-						ByModel:   make(map[string]*ModelUsageStats),
-						Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
-					}
-					s.weekly[id] = live
-				}
-				ensureWeeklyRuntime(live)
-				live.LegacyBaseline = cloneWeeklySource(baseline)
-				syncWeeklyTotals(live)
+			if diverged {
+				s.dirtyGen++
 			}
 			if res.ImportedAliases > 0 {
 				s.settings.Aliases = cloneSettings(stagedSettings).Aliases
