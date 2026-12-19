@@ -70,21 +70,45 @@ func normalizeSortedBuckets(raw []*TimeBucket) []*TimeBucket {
 }
 
 func writeStateFile(path string, snapshot PersistedState) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.MarshalIndent(snapshot, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	// Exclusively create a unique temporary working file in the target directory
+	// (O_RDWR|O_CREATE|O_EXCL, 0600) so no pre-existing file or symlink — including
+	// another valid state file named "<path>.tmp" — can ever be truncated, followed,
+	// renamed away, or removed on failure.
+	tmpFile, err := os.CreateTemp(dir, ".cpa-kaname-state-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	tmpPath := tmpFile.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
 		return err
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
 	return nil
 }
 
