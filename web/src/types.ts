@@ -93,6 +93,7 @@ export interface LegacyWeeklyUsageItem {
   seq_id: number;
   token_name: string;
   week_start: number;
+  source?: "legacy_migration" | "unattributed";
   requests: number;
   input_tokens: number;
   output_tokens: number;

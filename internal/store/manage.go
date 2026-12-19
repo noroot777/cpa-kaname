@@ -408,12 +408,26 @@ func (s *Store) DeleteToken(id string) error {
 			}
 		}
 
+		var stagedPrevWeek *WeeklyHistory
+		if s.previousWeek != nil {
+			stagedPrevWeek = cloneWeeklyHistory(s.previousWeek)
+			if len(stagedPrevWeek.LegacyWeekly) > 0 {
+				kept := stagedPrevWeek.LegacyWeekly[:0]
+				for _, item := range stagedPrevWeek.LegacyWeekly {
+					if item.TokenID != id {
+						kept = append(kept, item)
+					}
+				}
+				stagedPrevWeek.LegacyWeekly = kept
+			}
+		}
+
 		snapshot := buildPersistedState(
 			s.nextSeqID,
 			s.settings,
 			stagedTokens,
 			stagedWeekly,
-			s.previousWeek,
+			stagedPrevWeek,
 			stagedBuckets,
 			s.now().UTC(),
 		)
@@ -422,6 +436,15 @@ func (s *Store) DeleteToken(id string) error {
 			delete(s.tokens, id)
 			delete(s.weekly, id)
 			delete(s.buckets, id)
+			if s.previousWeek != nil && len(s.previousWeek.LegacyWeekly) > 0 {
+				kept := s.previousWeek.LegacyWeekly[:0]
+				for _, item := range s.previousWeek.LegacyWeekly {
+					if item.TokenID != id {
+						kept = append(kept, item)
+					}
+				}
+				s.previousWeek.LegacyWeekly = kept
+			}
 		}
 		return snapshot, apply, nil
 	})

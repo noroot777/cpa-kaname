@@ -233,8 +233,15 @@ export default function SettingsView({ toast }: Props) {
       }
       await refreshTokens(startGen);
       if (!isSameSession()) return;
-      if ((res.skipped_usage ?? 0) > 0) {
-        toast(t("settings.toastImportedSkippedUsage", { count: res.imported_keys, skipped: res.skipped_usage ?? 0 }));
+      const skippedWin = res.skipped_window_usage ?? 0;
+      const skippedConf = res.skipped_conflict_usage ?? 0;
+      const skippedTotal = res.skipped_usage ?? 0;
+      if (skippedConf > 0 && skippedWin > 0) {
+        toast(t("settings.toastImportedMixedSkippedUsage", { count: res.imported_keys, skipped: skippedTotal }));
+      } else if (skippedConf > 0) {
+        toast(t("settings.toastImportedConflictUsage", { count: res.imported_keys, skipped: skippedConf }));
+      } else if (skippedWin > 0 || skippedTotal > 0) {
+        toast(t("settings.toastImportedSkippedUsage", { count: res.imported_keys, skipped: skippedWin || skippedTotal }));
       } else {
         toast(t("settings.toastImported", { count: res.imported_keys }));
       }

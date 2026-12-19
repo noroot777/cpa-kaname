@@ -214,9 +214,12 @@ const zhTW: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "快取讀",
   "usage.tooltipEmpty": "此時段無呼叫",
   "usage.modelSplit": "模型拆分",
-  "usage.migratedWeeklyTitle": "遷移本週彙總（按週統計，無逐次時間分佈）",
-  "usage.migratedInline": "本週已遷移（無逐次時間戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
-  "usage.migratedCostTag": "另含遷移本週 {{amount}}",
+  "usage.migratedWeeklyTitle": "按週彙總消費（無逐次時間分佈）",
+  "usage.migratedInline": "{{source}}（{{week}} 週，無逐次時間戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "另含按週彙總 {{amount}}",
+  "usage.sourceLegacy": "舊版遷移",
+  "usage.sourceUnattributed": "升級前帳本（來源未知）",
+  "usage.colSourceWeek": "來源 / 週起始",
 
   // Settings view
   "settings.title": "計費與排程設定",
@@ -272,7 +275,9 @@ const zhTW: Record<MessageKey, string> = {
   "settings.migrating": "匯入中…",
   "settings.migrateFailed": "匯入失敗",
   "settings.toastImported": "已匯入 {{count}} 個權杖",
-  "settings.toastImportedSkippedUsage": "已匯入 {{count}} 個權杖，{{skipped}} 筆未驗證/跨週消費未計入本週",
+  "settings.toastImportedSkippedUsage": "已匯入 {{count}} 個權杖，{{skipped}} 筆跨週/無時間視窗消費未計入本週",
+  "settings.toastImportedConflictUsage": "已匯入 {{count}} 個權杖，{{skipped}} 筆衝突/升級前來源不明消費已保留原值",
+  "settings.toastImportedMixedSkippedUsage": "已匯入 {{count}} 個權杖，{{skipped}} 筆消費紀錄已略過，請檢視下方詳情",
 
   // Personal usage view
   "personal.title": "個人用量查詢",

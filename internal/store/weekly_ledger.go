@@ -267,3 +267,143 @@ func buildLegacyWeeklySource(lu *LegacyUsageState, weekStart, resetsAt int64, fo
 	}
 	return src
 }
+
+// projectNonTimestampedWeeklyItems extracts weekly-granularity (non-bucketed) summaries
+// from a WeeklyLedgerEntry for a token, covering BOTH explicit LegacyBaseline and
+// pre-upgrade Unattributed spend (deduplicated against any 5-minute buckets in the same week
+// so upgraded runtime calls are never double-counted).
+func projectNonTimestampedWeeklyItems(tok *TokenRecord, entry *WeeklyLedgerEntry, tokenBuckets []*TimeBucket) []LegacyWeeklyUsageItem {
+	if tok == nil || entry == nil {
+		return nil
+	}
+	weekStart := entry.WeekStart
+	weekEnd := weekStart + 7*24*3600
+	items := make([]LegacyWeeklyUsageItem, 0, 2)
+
+	buildItem := func(source string, src *WeeklySourceLedger) LegacyWeeklyUsageItem {
+		modelsOut := make([]ModelUsageStats, 0, len(src.ByModel))
+		for _, ms := range src.ByModel {
+			if ms != nil && (ms.CostMicroUSD > 0 || ms.Requests > 0 || ms.InputTokens > 0 || ms.OutputTokens > 0 || ms.CacheReadTokens > 0) {
+				modelsOut = append(modelsOut, *ms)
+			}
+		}
+		return LegacyWeeklyUsageItem{
+			TokenID:          tok.ID,
+			SeqID:            tok.SeqID,
+			TokenName:        tok.Name,
+			WeekStart:        weekStart,
+			Source:           source,
+			Requests:         src.Requests,
+			InputTokens:      src.InputTokens,
+			OutputTokens:     src.OutputTokens,
+			CacheReadTokens:  src.CacheReadTokens,
+			CacheWriteTokens: src.CacheWriteTokens,
+			CostMicroUSD:     src.UsedMicroUSD,
+			Models:           modelsOut,
+		}
+	}
+
+	if sourceHasData(entry.LegacyBaseline) {
+		items = append(items, buildItem("legacy_migration", entry.LegacyBaseline))
+	}
+
+	if sourceHasData(entry.Unattributed) {
+		// Deduct any 5-minute buckets already recorded inside this same week to prevent
+		// double-counting pre-upgrade runtime spend that already appears in time-series buckets.
+		var bCost, bReqs, bIn, bOut, bCR, bCW int64
+		bModels := make(map[string]*ModelUsageStats)
+		for _, b := range tokenBuckets {
+			if b == nil || b.StartTS < weekStart || b.StartTS >= weekEnd {
+				continue
+			}
+			bCost += b.CostMicroUSD
+			bReqs += b.Success
+			bIn += b.InputTokens
+			bOut += b.OutputTokens
+			bCR += b.CacheReadTokens
+			bCW += b.CacheWriteTokens
+			for mName, ms := range b.ByModel {
+				if ms == nil {
+					continue
+				}
+				agg := bModels[mName]
+				if agg == nil {
+					agg = &ModelUsageStats{Model: mName}
+					bModels[mName] = agg
+				}
+				agg.Requests += ms.Requests
+				agg.InputTokens += ms.InputTokens
+				agg.OutputTokens += ms.OutputTokens
+				agg.CacheReadTokens += ms.CacheReadTokens
+				agg.CacheWriteTokens += ms.CacheWriteTokens
+				agg.CostMicroUSD += ms.CostMicroUSD
+			}
+		}
+
+		subClamp := func(total, sub int64) int64 {
+			if total > sub {
+				return total - sub
+			}
+			return 0
+		}
+		rem := &WeeklySourceLedger{
+			UsedMicroUSD:     subClamp(entry.Unattributed.UsedMicroUSD, bCost),
+			Requests:         subClamp(entry.Unattributed.Requests, bReqs),
+			InputTokens:      subClamp(entry.Unattributed.InputTokens, bIn),
+			OutputTokens:     subClamp(entry.Unattributed.OutputTokens, bOut),
+			CacheReadTokens:  subClamp(entry.Unattributed.CacheReadTokens, bCR),
+			CacheWriteTokens: subClamp(entry.Unattributed.CacheWriteTokens, bCW),
+			ByModel:          make(map[string]*ModelUsageStats),
+		}
+		for mName, ums := range entry.Unattributed.ByModel {
+			if ums == nil {
+				continue
+			}
+			bm := bModels[mName]
+			var bmCost, bmReqs, bmIn, bmOut, bmCR, bmCW int64
+			if bm != nil {
+				bmCost, bmReqs, bmIn, bmOut, bmCR, bmCW = bm.CostMicroUSD, bm.Requests, bm.InputTokens, bm.OutputTokens, bm.CacheReadTokens, bm.CacheWriteTokens
+			}
+			rc := subClamp(ums.CostMicroUSD, bmCost)
+			rr := subClamp(ums.Requests, bmReqs)
+			ri := subClamp(ums.InputTokens, bmIn)
+			ro := subClamp(ums.OutputTokens, bmOut)
+			rcr := subClamp(ums.CacheReadTokens, bmCR)
+			rcw := subClamp(ums.CacheWriteTokens, bmCW)
+			if rc > 0 || rr > 0 || ri > 0 || ro > 0 || rcr > 0 || rcw > 0 {
+				rem.ByModel[mName] = &ModelUsageStats{
+					Model:            mName,
+					Requests:         rr,
+					InputTokens:      ri,
+					OutputTokens:     ro,
+					CacheReadTokens:  rcr,
+					CacheWriteTokens: rcw,
+					CostMicroUSD:     rc,
+				}
+			}
+		}
+		if sourceHasData(rem) {
+			items = append(items, buildItem("unattributed", rem))
+		}
+	}
+	return items
+}
+
+func cloneWeeklyHistory(in *WeeklyHistory) *WeeklyHistory {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	if len(in.LegacyWeekly) > 0 {
+		cp.LegacyWeekly = make([]LegacyWeeklyUsageItem, len(in.LegacyWeekly))
+		for i, item := range in.LegacyWeekly {
+			icp := item
+			if len(item.Models) > 0 {
+				icp.Models = make([]ModelUsageStats, len(item.Models))
+				copy(icp.Models, item.Models)
+			}
+			cp.LegacyWeekly[i] = icp
+		}
+	}
+	return &cp
+}

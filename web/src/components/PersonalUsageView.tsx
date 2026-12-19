@@ -132,7 +132,7 @@ export default function PersonalUsageView() {
   const q = data.detail.quota;
   const st = quotaStatus(q);
   const series = data.activity.keys[0];
-  const legacyWeekly = data.activity.legacy_weekly?.[0];
+  const legacyItems = data.activity.legacy_weekly ?? [];
 
   return (
     <div style={{ maxWidth: 660, margin: "0 auto", display: "grid", gap: 18 }}>
@@ -206,23 +206,35 @@ export default function PersonalUsageView() {
         {series && series.total > 0 ? (
           <>
             <UsageHistogram item={series} range={data.activity} compact />
-            {legacyWeekly && (
-              <div className="billing-callout billing-mono" style={{ marginTop: 12 }}>
-                {t("usage.migratedInline", {
-                  requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
-                  tokens: formatCompact(tokenTotal(legacyWeekly)),
-                  cost: usd(legacyWeekly.cost_micro_usd),
-                })}
+            {legacyItems.length > 0 && (
+              <div style={{ display: "grid", gap: 6, marginTop: 12 }}>
+                {legacyItems.map((it) => (
+                  <div key={`${it.week_start}-${it.source || "legacy"}`} className="billing-callout billing-mono">
+                    {t("usage.migratedInline", {
+                      source: it.source === "unattributed" ? t("usage.sourceUnattributed") : t("usage.sourceLegacy"),
+                      week: formatDateTime(it.week_start),
+                      requests: t("common.requests", { count: formatNum(it.requests) }),
+                      tokens: formatCompact(tokenTotal(it)),
+                      cost: usd(it.cost_micro_usd),
+                    })}
+                  </div>
+                ))}
               </div>
             )}
           </>
-        ) : legacyWeekly ? (
-          <div className="billing-callout billing-mono">
-            {t("usage.migratedInline", {
-              requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
-              tokens: formatCompact(tokenTotal(legacyWeekly)),
-              cost: usd(legacyWeekly.cost_micro_usd),
-            })}
+        ) : legacyItems.length > 0 ? (
+          <div style={{ display: "grid", gap: 6 }}>
+            {legacyItems.map((it) => (
+              <div key={`${it.week_start}-${it.source || "legacy"}`} className="billing-callout billing-mono">
+                {t("usage.migratedInline", {
+                  source: it.source === "unattributed" ? t("usage.sourceUnattributed") : t("usage.sourceLegacy"),
+                  week: formatDateTime(it.week_start),
+                  requests: t("common.requests", { count: formatNum(it.requests) }),
+                  tokens: formatCompact(tokenTotal(it)),
+                  cost: usd(it.cost_micro_usd),
+                })}
+              </div>
+            ))}
           </div>
         ) : (
           <p className="billing-note">{t("drawer.noCalls")}</p>

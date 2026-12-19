@@ -217,10 +217,12 @@ type TimeBucket struct {
 	ByModel          map[string]*ModelUsageStats `json:"by_model,omitempty"`
 }
 
-// WeeklyHistory holds the previous week's aggregate daily micro-USD totals for trend comparison.
+// WeeklyHistory holds the previous week's aggregate daily micro-USD totals and
+// per-token non-timestamped weekly summaries so 7-day analytics survive Monday rollover.
 type WeeklyHistory struct {
-	WeekStart     int64    `json:"week_start"`
-	DailyMicroUSD [7]int64 `json:"daily_micro_usd"`
+	WeekStart     int64                   `json:"week_start"`
+	DailyMicroUSD [7]int64                `json:"daily_micro_usd"`
+	LegacyWeekly  []LegacyWeeklyUsageItem `json:"legacy_weekly,omitempty"`
 }
 
 // PersistedState is the on-disk JSON state file.
@@ -306,13 +308,15 @@ type KeyUsageSeries struct {
 	Models           []ModelUsageStats `json:"models"`
 }
 
-// LegacyWeeklyUsageItem represents migrated current-week spend that has weekly
-// granularity only (no per-request timestamps) and cannot be plotted on 5-minute buckets.
+// LegacyWeeklyUsageItem represents non-timestamped weekly-granularity spend
+// (either migrated from cpa-key-policy or carried over from a pre-upgrade state file)
+// that cannot be plotted on 5-minute buckets.
 type LegacyWeeklyUsageItem struct {
 	TokenID          string            `json:"token_id"`
 	SeqID            int               `json:"seq_id"`
 	TokenName        string            `json:"token_name"`
 	WeekStart        int64             `json:"week_start"`
+	Source           string            `json:"source,omitempty"` // "legacy_migration" | "unattributed"
 	Requests         int64             `json:"requests"`
 	InputTokens      int64             `json:"input_tokens"`
 	OutputTokens     int64             `json:"output_tokens"`

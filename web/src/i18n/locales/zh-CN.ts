@@ -212,9 +212,12 @@ const zhCN = {
   "usage.tooltipCacheRead": "缓存读",
   "usage.tooltipEmpty": "此时段无调用",
   "usage.modelSplit": "模型拆分",
-  "usage.migratedWeeklyTitle": "迁移本周汇总（按周统计，无逐次时间分布）",
-  "usage.migratedInline": "本周已迁移（无逐次时间戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
-  "usage.migratedCostTag": "另含迁移本周 {{amount}}",
+  "usage.migratedWeeklyTitle": "按周汇总消费（无逐次时间分布）",
+  "usage.migratedInline": "{{source}}（{{week}} 周，无逐次时间戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "另含按周汇总 {{amount}}",
+  "usage.sourceLegacy": "旧版迁移",
+  "usage.sourceUnattributed": "升级前账本（来源未知）",
+  "usage.colSourceWeek": "来源 / 周起始",
 
   // Settings view
   "settings.title": "计费与调度设置",
@@ -270,7 +273,9 @@ const zhCN = {
   "settings.migrating": "导入中…",
   "settings.migrateFailed": "导入失败",
   "settings.toastImported": "已导入 {{count}} 个令牌",
-  "settings.toastImportedSkippedUsage": "已导入 {{count}} 个令牌，{{skipped}} 条未验证/跨周消费未计入本周",
+  "settings.toastImportedSkippedUsage": "已导入 {{count}} 个令牌，{{skipped}} 条跨周/无时间窗口消费未计入本周",
+  "settings.toastImportedConflictUsage": "已导入 {{count}} 个令牌，{{skipped}} 条冲突/升级前来源不明消费已保留原值",
+  "settings.toastImportedMixedSkippedUsage": "已导入 {{count}} 个令牌，{{skipped}} 条消费记录已跳过，请查看下方详情",
 
   // Personal usage view
   "personal.title": "个人用量查询",

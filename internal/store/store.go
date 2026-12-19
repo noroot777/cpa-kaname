@@ -224,8 +224,7 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			}
 		}
 		if loaded.PreviousWeek != nil {
-			cp := *loaded.PreviousWeek
-			nextPrev = &cp
+			nextPrev = cloneWeeklyHistory(loaded.PreviousWeek)
 		}
 		for id, list := range loaded.Buckets {
 			cloned := make([]*TimeBucket, 0, len(list))
@@ -526,8 +525,7 @@ func buildPersistedState(
 
 	var prev *WeeklyHistory
 	if previousWeek != nil {
-		cp := *previousWeek
-		prev = &cp
+		prev = cloneWeeklyHistory(previousWeek)
 	}
 
 	return PersistedState{

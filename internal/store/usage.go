@@ -175,18 +175,42 @@ func (s *Store) rolloverWeekIfNeededLocked(currentWeekStart int64) {
 	prevWeekStart := currentWeekStart - 7*24*3600
 	var aggregated [7]int64
 	foundPrev := false
-	for _, entry := range s.weekly {
+	archivedLegacy := make([]LegacyWeeklyUsageItem, 0)
+	for id, entry := range s.weekly {
 		if entry != nil && entry.WeekStart == prevWeekStart {
 			foundPrev = true
 			for i := 0; i < 7; i++ {
 				aggregated[i] += entry.DailyMicroUSD[i]
 			}
+			if tok := s.tokens[id]; tok != nil {
+				archivedLegacy = append(archivedLegacy, projectNonTimestampedWeeklyItems(tok, entry, s.buckets[id])...)
+			}
 		}
 	}
-	if foundPrev && (s.previousWeek == nil || s.previousWeek.WeekStart < prevWeekStart) {
+	if !foundPrev {
+		return
+	}
+	if s.previousWeek == nil || s.previousWeek.WeekStart < prevWeekStart {
 		s.previousWeek = &WeeklyHistory{
 			WeekStart:     prevWeekStart,
 			DailyMicroUSD: aggregated,
+			LegacyWeekly:  archivedLegacy,
+		}
+		return
+	}
+	// If previousWeek already exists for prevWeekStart (e.g. a token rolled over earlier),
+	// merge any additional tokens' non-timestamped weekly summaries not yet archived.
+	if s.previousWeek.WeekStart == prevWeekStart && len(archivedLegacy) > 0 {
+		seen := make(map[string]struct{}, len(s.previousWeek.LegacyWeekly))
+		for _, it := range s.previousWeek.LegacyWeekly {
+			seen[it.TokenID+"|"+it.Source] = struct{}{}
+		}
+		for _, it := range archivedLegacy {
+			key := it.TokenID + "|" + it.Source
+			if _, ok := seen[key]; !ok {
+				s.previousWeek.LegacyWeekly = append(s.previousWeek.LegacyWeekly, it)
+				seen[key] = struct{}{}
+			}
 		}
 	}
 }
@@ -203,58 +227,58 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 	}
 	span := endTS - startTS
 	interval := pickIntervalSecs(span)
-	weekStart, resetsAt := WeekBounds(nowTime)
-	overlapsCurrentWeek := endTS >= weekStart && startTS < resetsAt
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
+	targetSet := make(map[string]struct{}, len(s.tokens))
 	targetIDs := make([]string, 0, len(s.tokens))
 	if strings.TrimSpace(tokenID) != "" {
-		if _, ok := s.tokens[strings.TrimSpace(tokenID)]; ok {
-			targetIDs = append(targetIDs, strings.TrimSpace(tokenID))
+		tid := strings.TrimSpace(tokenID)
+		if _, ok := s.tokens[tid]; ok {
+			targetIDs = append(targetIDs, tid)
+			targetSet[tid] = struct{}{}
 		}
 	} else {
 		for id := range s.tokens {
 			targetIDs = append(targetIDs, id)
+			targetSet[id] = struct{}{}
 		}
 	}
 
 	seriesList := make([]KeyUsageSeries, 0, len(targetIDs))
 	legacyWeekly := make([]LegacyWeeklyUsageItem, 0)
+	seenLegacy := make(map[string]struct{})
+	addLegacyItem := func(it LegacyWeeklyUsageItem) {
+		if it.WeekStart <= 0 {
+			return
+		}
+		weekEnd := it.WeekStart + 7*24*3600
+		if endTS < it.WeekStart || startTS >= weekEnd {
+			return
+		}
+		dedupKey := fmtLegacyKey(it.TokenID, it.WeekStart, it.Source)
+		if _, dup := seenLegacy[dedupKey]; dup {
+			return
+		}
+		seenLegacy[dedupKey] = struct{}{}
+		sort.Slice(it.Models, func(i, j int) bool {
+			if it.Models[i].CostMicroUSD != it.Models[j].CostMicroUSD {
+				return it.Models[i].CostMicroUSD > it.Models[j].CostMicroUSD
+			}
+			return it.Models[i].Model < it.Models[j].Model
+		})
+		legacyWeekly = append(legacyWeekly, it)
+	}
+
 	for _, id := range targetIDs {
 		tok := s.tokens[id]
 		if tok == nil {
 			continue
 		}
-		if overlapsCurrentWeek {
-			if entry := s.weekly[id]; entry != nil && entry.WeekStart == weekStart && sourceHasData(entry.LegacyBaseline) {
-				leg := entry.LegacyBaseline
-				modelsOut := make([]ModelUsageStats, 0, len(leg.ByModel))
-				for _, ms := range leg.ByModel {
-					if ms != nil {
-						modelsOut = append(modelsOut, *ms)
-					}
-				}
-				sort.Slice(modelsOut, func(i, j int) bool {
-					if modelsOut[i].CostMicroUSD != modelsOut[j].CostMicroUSD {
-						return modelsOut[i].CostMicroUSD > modelsOut[j].CostMicroUSD
-					}
-					return modelsOut[i].Model < modelsOut[j].Model
-				})
-				legacyWeekly = append(legacyWeekly, LegacyWeeklyUsageItem{
-					TokenID:          tok.ID,
-					SeqID:            tok.SeqID,
-					TokenName:        tok.Name,
-					WeekStart:        weekStart,
-					Requests:         leg.Requests,
-					InputTokens:      leg.InputTokens,
-					OutputTokens:     leg.OutputTokens,
-					CacheReadTokens:  leg.CacheReadTokens,
-					CacheWriteTokens: leg.CacheWriteTokens,
-					CostMicroUSD:     leg.UsedMicroUSD,
-					Models:           modelsOut,
-				})
+		if entry := s.weekly[id]; entry != nil {
+			for _, it := range projectNonTimestampedWeeklyItems(tok, entry, s.buckets[id]) {
+				addLegacyItem(it)
 			}
 		}
 		rawBuckets := s.buckets[id]
@@ -351,11 +375,36 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 		return seriesList[i].SeqID < seriesList[j].SeqID
 	})
 
+	// Include archived previous-week non-timestamped summaries when query overlaps previous week.
+	if s.previousWeek != nil && len(s.previousWeek.LegacyWeekly) > 0 {
+		for _, archived := range s.previousWeek.LegacyWeekly {
+			if _, ok := targetSet[archived.TokenID]; !ok {
+				continue
+			}
+			it := archived
+			if tok := s.tokens[archived.TokenID]; tok != nil {
+				it.TokenName = tok.Name
+				it.SeqID = tok.SeqID
+			}
+			if len(archived.Models) > 0 {
+				it.Models = make([]ModelUsageStats, len(archived.Models))
+				copy(it.Models, archived.Models)
+			}
+			addLegacyItem(it)
+		}
+	}
+
 	sort.Slice(legacyWeekly, func(i, j int) bool {
+		if legacyWeekly[i].WeekStart != legacyWeekly[j].WeekStart {
+			return legacyWeekly[i].WeekStart > legacyWeekly[j].WeekStart
+		}
 		if legacyWeekly[i].CostMicroUSD != legacyWeekly[j].CostMicroUSD {
 			return legacyWeekly[i].CostMicroUSD > legacyWeekly[j].CostMicroUSD
 		}
-		return legacyWeekly[i].SeqID < legacyWeekly[j].SeqID
+		if legacyWeekly[i].SeqID != legacyWeekly[j].SeqID {
+			return legacyWeekly[i].SeqID < legacyWeekly[j].SeqID
+		}
+		return legacyWeekly[i].Source < legacyWeekly[j].Source
 	})
 
 	return UsageReportResponse{
@@ -365,6 +414,23 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 		Keys:         seriesList,
 		LegacyWeekly: legacyWeekly,
 	}
+}
+
+func fmtLegacyKey(tokenID string, weekStart int64, source string) string {
+	var buf [24]byte
+	i := len(buf)
+	v := weekStart
+	if v == 0 {
+		i--
+		buf[i] = '0'
+	} else {
+		for v > 0 {
+			i--
+			buf[i] = byte('0' + v%10)
+			v /= 10
+		}
+	}
+	return tokenID + "|" + string(buf[i:]) + "|" + source
 }
 
 func aggTotalTokens(m ModelUsageStats) int64 {

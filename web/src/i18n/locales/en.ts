@@ -214,9 +214,12 @@ const en: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "Cache read",
   "usage.tooltipEmpty": "No requests",
   "usage.modelSplit": "Models",
-  "usage.migratedWeeklyTitle": "Migrated Weekly Totals (weekly granularity, no per-request timeline)",
-  "usage.migratedInline": "Migrated this week (weekly total, no timestamps): {{requests}} · {{tokens}} tokens · {{cost}}",
-  "usage.migratedCostTag": "+ migrated week {{amount}}",
+  "usage.migratedWeeklyTitle": "Weekly-Granularity Usage (no per-request timeline)",
+  "usage.migratedInline": "{{source}} (week of {{week}}, no timestamps): {{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "+ weekly summary {{amount}}",
+  "usage.sourceLegacy": "Migrated",
+  "usage.sourceUnattributed": "Pre-upgrade (unknown source)",
+  "usage.colSourceWeek": "Source / Week",
 
   // Settings view
   "settings.title": "Billing & Scheduling",
@@ -273,6 +276,8 @@ const en: Record<MessageKey, string> = {
   "settings.migrateFailed": "Import failed",
   "settings.toastImported": "Imported {{count}} tokens",
   "settings.toastImportedSkippedUsage": "Imported {{count}} tokens; {{skipped}} prior/unverified usage record(s) skipped",
+  "settings.toastImportedConflictUsage": "Imported {{count}} tokens; {{skipped}} conflicting/pre-upgrade usage record(s) skipped to prevent double-counting",
+  "settings.toastImportedMixedSkippedUsage": "Imported {{count}} tokens; {{skipped}} usage record(s) skipped — see details below",
 
   // Personal usage view
   "personal.title": "Personal Usage",

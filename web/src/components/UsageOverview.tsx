@@ -179,6 +179,7 @@ export default function UsageOverview() {
                   <thead>
                     <tr>
                       <th>{t("tokens.colToken")}</th>
+                      <th>{t("usage.colSourceWeek")}</th>
                       <th>{t("usage.statCalls")}</th>
                       <th>{t("usage.statInput")}</th>
                       <th>{t("usage.statOutput")}</th>
@@ -188,10 +189,16 @@ export default function UsageOverview() {
                   </thead>
                   <tbody>
                     {legacyWeekly.map((item) => (
-                      <tr key={item.token_id}>
+                      <tr key={`${item.token_id}-${item.week_start}-${item.source || "legacy"}`}>
                         <td>
                           <strong>{item.token_name || t("usage.tokenFallback", { id: item.seq_id })}</strong>
                           <small className="billing-mono">#{item.seq_id}</small>
+                        </td>
+                        <td>
+                          <span className="billing-badge">
+                            {item.source === "unattributed" ? t("usage.sourceUnattributed") : t("usage.sourceLegacy")}
+                          </span>
+                          <small className="billing-mono">{formatDateTime(item.week_start)}</small>
                         </td>
                         <td className="billing-mono">{formatNum(item.requests)}</td>
                         <td className="billing-mono tone-in">{formatCompact(item.input_tokens)}</td>

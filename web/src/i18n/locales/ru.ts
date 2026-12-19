@@ -214,9 +214,12 @@ const ru: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "Чтение кэша",
   "usage.tooltipEmpty": "Нет запросов",
   "usage.modelSplit": "Модели",
-  "usage.migratedWeeklyTitle": "Мигрированный расход за неделю (понедельная сводка без меток времени)",
-  "usage.migratedInline": "Мигрировано за неделю (без меток времени): {{requests}} · {{tokens}} токенов · {{cost}}",
-  "usage.migratedCostTag": "+ мигрировано за неделю {{amount}}",
+  "usage.migratedWeeklyTitle": "Понедельная сводка расхода (без меток времени)",
+  "usage.migratedInline": "{{source}} (неделя {{week}}, без меток времени): {{requests}} · {{tokens}} токенов · {{cost}}",
+  "usage.migratedCostTag": "+ понедельная сводка {{amount}}",
+  "usage.sourceLegacy": "Миграция",
+  "usage.sourceUnattributed": "До обновления (источник неизвестен)",
+  "usage.colSourceWeek": "Источник / Неделя",
 
   // Settings view
   "settings.title": "Тарифы и планировщик",
@@ -272,7 +275,9 @@ const ru: Record<MessageKey, string> = {
   "settings.migrating": "Импорт…",
   "settings.migrateFailed": "Ошибка импорта",
   "settings.toastImported": "Импортировано ключей: {{count}}",
-  "settings.toastImportedSkippedUsage": "Импортировано ключей: {{count}}; пропущено записей расхода: {{skipped}}",
+  "settings.toastImportedSkippedUsage": "Импортировано ключей: {{count}}; пропущено записей за прошлую/неподтверждённую неделю: {{skipped}}",
+  "settings.toastImportedConflictUsage": "Импортировано ключей: {{count}}; пропущено конфликтных/дообновленческих записей: {{skipped}}",
+  "settings.toastImportedMixedSkippedUsage": "Импортировано ключей: {{count}}; пропущено записей расхода: {{skipped}} (см. детали ниже)",
 
   // Personal usage view
   "personal.title": "Личный расход",
