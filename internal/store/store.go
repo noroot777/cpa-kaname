@@ -117,16 +117,56 @@ func (s *Store) Configure(cfg PluginConfig) error {
 
 	s.mu.RLock()
 	oldPath := s.statePath
-	samePath := isSameStateFile(oldPath, statePath)
-	hasDirty := s.dirtyGen > s.flushedGen
-	dirtyGen := s.dirtyGen
-	var liveSnapshot PersistedState
-	if samePath && hasDirty {
-		liveSnapshot = s.buildPersistedStateLocked()
-	}
 	s.mu.RUnlock()
 
-	if samePath {
+	identity, idErr := classifyStateFileIdentity(oldPath, statePath)
+	if idErr != nil {
+		return fmt.Errorf("identify state file %s: %w", statePath, idErr)
+	}
+	if identity == stateFileUncertain && oldPath != "" {
+		// Resolve ambiguous same-directory identity (e.g. OS filename alias alongside a third
+		// hard link, unreadable directory listing, or externally deleted oldPath) with kernel
+		// certainty: atomically flush oldPath to a fresh inode, then re-stat both paths.
+		// Any true OS alias of oldPath follows the new inode; any distinct hard link or other
+		// file stays on the old inode or does not exist.
+		s.mu.RLock()
+		probeSnap := s.buildPersistedStateLocked()
+		probeGen := s.dirtyGen
+		s.mu.RUnlock()
+		if err := writeStateFile(oldPath, probeSnap); err != nil {
+			return fmt.Errorf("flush previous state file %s: %w", oldPath, err)
+		}
+		s.mu.Lock()
+		if probeGen > s.flushedGen {
+			s.flushedGen = probeGen
+		}
+		s.mu.Unlock()
+
+		fiOld, errOld := os.Lstat(oldPath)
+		if errOld != nil {
+			return fmt.Errorf("stat flushed state file %s: %w", oldPath, errOld)
+		}
+		fiNew, errNew := os.Lstat(statePath)
+		switch {
+		case errNew == nil && os.SameFile(fiOld, fiNew):
+			identity = stateFileSame
+		case errors.Is(errNew, os.ErrNotExist) || (errNew == nil && !os.SameFile(fiOld, fiNew)):
+			identity = stateFileDifferent
+		default:
+			return fmt.Errorf("stat candidate state file %s: %w", statePath, errNew)
+		}
+	}
+
+	if identity == stateFileSame {
+		s.mu.RLock()
+		hasDirty := s.dirtyGen > s.flushedGen
+		dirtyGen := s.dirtyGen
+		var liveSnapshot PersistedState
+		if hasDirty {
+			liveSnapshot = s.buildPersistedStateLocked()
+		}
+		s.mu.RUnlock()
+
 		if hasDirty {
 			if err := writeStateFile(statePath, liveSnapshot); err != nil {
 				return err

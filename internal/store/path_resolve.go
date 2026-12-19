@@ -300,61 +300,116 @@ func resolveStatePathWith(raw string, env pathResolveEnv) (string, error) {
 	return cur, nil
 }
 
-// isSameStateFile reports whether two state paths refer to the same canonical directory
-// entry (covering symlinks, mixed separators, unclean segments, case-insensitive aliases,
-// Unicode NFC/NFD equivalents, and OS short names, without conflating distinct hard-linked
-// directory entries that atomic rename would split).
-func isSameStateFile(a, b string) bool {
+type stateFileIdentity int
+
+const (
+	stateFileDifferent stateFileIdentity = iota
+	stateFileSame
+	stateFileUncertain
+)
+
+// classifyStateFileIdentity determines whether two state paths refer to the same
+// canonical directory entry, definitely different directory entries, or an uncertain
+// relationship (e.g. a non-literal OS filename alias alongside a third hard link in
+// the same directory, an unreadable directory listing, or both files missing in the
+// same directory). Errors from resolving or inspecting paths are propagated rather
+// than folded into stateFileDifferent.
+func classifyStateFileIdentity(a, b string) (stateFileIdentity, error) {
 	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
-		return false
+		return stateFileDifferent, nil
 	}
 	ca, errA := resolveStatePath(a)
 	if errA != nil {
-		return false
+		return stateFileUncertain, errA
 	}
 	cb, errB := resolveStatePath(b)
 	if errB != nil {
-		return false
+		return stateFileUncertain, errB
 	}
 	if ca == cb {
-		return true
+		return stateFileSame, nil
 	}
 	dirPathA, dirPathB := filepath.Dir(ca), filepath.Dir(cb)
 	dirA, errDA := os.Stat(dirPathA)
 	dirB, errDB := os.Stat(dirPathB)
-	if errDA != nil || errDB != nil || !os.SameFile(dirA, dirB) {
-		return false
+	if errors.Is(errDA, os.ErrNotExist) || errors.Is(errDB, os.ErrNotExist) {
+		return stateFileDifferent, nil
+	}
+	if errDA != nil {
+		return stateFileUncertain, errDA
+	}
+	if errDB != nil {
+		return stateFileUncertain, errDB
+	}
+	if !os.SameFile(dirA, dirB) {
+		return stateFileDifferent, nil
 	}
 	baseA, baseB := filepath.Base(ca), filepath.Base(cb)
 	if baseA == baseB {
-		return true
+		return stateFileSame, nil
 	}
+
 	fiA, errFA := os.Lstat(ca)
 	fiB, errFB := os.Lstat(cb)
-	if errFA != nil || errFB != nil || !os.SameFile(fiA, fiB) {
-		return false
+	if errors.Is(errFA, os.ErrNotExist) && errors.Is(errFB, os.ErrNotExist) {
+		// Both missing in the same existing directory (e.g. oldPath deleted externally);
+		// let Configure resolve after rebuilding oldPath.
+		return stateFileUncertain, nil
 	}
-	// Rely on host filesystem directory-entry truth rather than string heuristics:
-	// if exactly one non-symlink directory entry in this directory references fiA's inode,
-	// both spellings MUST alias that single directory entry (case-insensitivity, Unicode
-	// NFC/NFD normalization, Windows 8.3 short names, etc.). If >= 2 directory entries
-	// share the inode, they are distinct hard links that atomic rename would unlink apart.
+	if errors.Is(errFA, os.ErrNotExist) || errors.Is(errFB, os.ErrNotExist) {
+		return stateFileDifferent, nil
+	}
+	if errFA != nil {
+		return stateFileUncertain, errFA
+	}
+	if errFB != nil {
+		return stateFileUncertain, errFB
+	}
+	if !os.SameFile(fiA, fiB) {
+		return stateFileDifferent, nil
+	}
+
+	// Both exist in the same directory and share an inode. Enumerate directory entries
+	// without ignoring errors:
+	// - exactly 1 non-symlink entry with this inode -> proven stateFileSame;
+	// - >= 2 entries AND both literal basenames appear -> proven stateFileDifferent (hard links);
+	// - otherwise (non-literal alias alongside another hard link, or unreadable dir/entry) ->
+	//   stateFileUncertain so Configure resolves via atomic flush + re-stat.
 	entries, err := os.ReadDir(dirPathA)
 	if err != nil {
-		return false
+		return stateFileUncertain, nil
 	}
-	sameInodeEntries := 0
+	sameInodeCount := 0
+	exactA := false
+	exactB := false
 	for _, ent := range entries {
 		entInfo, err := os.Lstat(filepath.Join(dirPathA, ent.Name()))
 		if err != nil {
-			continue
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return stateFileUncertain, nil
 		}
 		if os.SameFile(entInfo, fiA) {
-			sameInodeEntries++
-			if sameInodeEntries > 1 {
-				return false
+			sameInodeCount++
+			if ent.Name() == baseA {
+				exactA = true
+			}
+			if ent.Name() == baseB {
+				exactB = true
 			}
 		}
 	}
-	return sameInodeEntries == 1
+	if sameInodeCount == 1 {
+		return stateFileSame, nil
+	}
+	if exactA && exactB {
+		return stateFileDifferent, nil
+	}
+	return stateFileUncertain, nil
+}
+
+func isSameStateFile(a, b string) bool {
+	id, err := classifyStateFileIdentity(a, b)
+	return err == nil && id == stateFileSame
 }

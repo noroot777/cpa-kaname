@@ -533,8 +533,125 @@ func TestConfigureFilesystemEquivalentFilenamesPreserveUnflushedUsage(t *testing
 	// Distinct hard-linked directory entry in the same directory MUST NOT be classified as same file.
 	hardLinkPath := filepath.Join(dir, "hardlink-copy.json")
 	if err := os.Link(nfcPath, hardLinkPath); err == nil {
-		if isSameStateFile(nfcPath, hardLinkPath) {
-			t.Fatalf("expected distinct hard-linked directory entries to have isSameStateFile == false")
+		id, err := classifyStateFileIdentity(nfcPath, hardLinkPath)
+		if err != nil || id != stateFileDifferent {
+			t.Fatalf("expected distinct hard-linked directory entries to be stateFileDifferent, got id=%v err=%v", id, err)
+		}
+	}
+}
+
+func TestConfigureAliasAlongsideHardlinkBackupAndUnreadableDir(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 18, 0, 0, 0, loc)
+	dir := t.TempDir()
+
+	origPath := filepath.Join(dir, "state.json")
+	upperPath := filepath.Join(dir, "STATE.JSON")
+	backupPath := filepath.Join(dir, "backup.json")
+	upperBackupPath := filepath.Join(dir, "BACKUP.JSON")
+
+	st := NewStore()
+	st.SetClock(func() time.Time { return now })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: origPath}); err != nil {
+		t.Fatalf("configure orig: %v", err)
+	}
+	mult := DefaultMultiplierUnits
+	created, _, err := st.CreateToken(CreateTokenInput{Name: "Alice", MultiplierUnits: &mult})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// Create a third hard-linked backup in the SAME directory BEFORE recording usage and testing aliases.
+	if err := os.Link(origPath, backupPath); err != nil {
+		t.Fatalf("create hardlink backup: %v", err)
+	}
+	if id, err := classifyStateFileIdentity(origPath, backupPath); err != nil || id != stateFileDifferent {
+		t.Fatalf("expected literal hardlink backup to be stateFileDifferent, got id=%v err=%v", id, err)
+	}
+
+	// Record $10 unflushed usage on state.json (gpt-4.1 = $2/1M input => 5,000,000 tokens).
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 5_000_000})
+
+	fiOrig, errOrig := os.Lstat(origPath)
+	fiUpper, errUpper := os.Lstat(upperPath)
+	if errOrig == nil && errUpper == nil && os.SameFile(fiOrig, fiUpper) {
+		// With backup.json sharing the inode, STATE.JSON must be classified uncertain (never false Different!).
+		if id, err := classifyStateFileIdentity(origPath, upperPath); err != nil || id != stateFileUncertain {
+			t.Fatalf("expected STATE.JSON alongside hardlink backup to be stateFileUncertain, got id=%v err=%v", id, err)
+		}
+		// Configure(STATE.JSON) must resolve via atomic flush + re-stat and preserve $10!
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: upperPath}); err != nil {
+			t.Fatalf("configure STATE.JSON alongside backup: %v", err)
+		}
+		detail, err := st.TokenDetail(created.TokenID)
+		if err != nil {
+			t.Fatalf("detail after STATE.JSON: %v", err)
+		}
+		if detail.Quota.UsedMicroUSD != 10_000_000 {
+			t.Fatalf("STATE.JSON alongside hardlink backup dropped usage: expected $10, got %d", detail.Quota.UsedMicroUSD)
+		}
+
+		// Record $2 more -> PersistNow -> reload from origPath -> must be $12!
+		st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 1_000_000})
+		if err := st.PersistNow(); err != nil {
+			t.Fatalf("persist: %v", err)
+		}
+		reloaded := NewStore()
+		reloaded.SetClock(func() time.Time { return now })
+		if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: origPath}); err != nil {
+			t.Fatalf("reload orig: %v", err)
+		}
+		detailReload, _ := reloaded.TokenDetail(created.TokenID)
+		if detailReload.Quota.UsedMicroUSD != 12_000_000 {
+			t.Fatalf("reloaded orig expected $12, got %d", detailReload.Quota.UsedMicroUSD)
+		}
+
+		// Switching to BACKUP.JSON (alias of the distinct hardlink backup) MUST switch to the $0 backup
+		// while preserving $12 on state.json!
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: upperBackupPath}); err != nil {
+			t.Fatalf("configure BACKUP.JSON: %v", err)
+		}
+		detailBackup, _ := st.TokenDetail(created.TokenID)
+		if detailBackup.Quota.UsedMicroUSD != 0 {
+			t.Fatalf("expected independent backup.json to have $0 used, got %d", detailBackup.Quota.UsedMicroUSD)
+		}
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: origPath}); err != nil {
+			t.Fatalf("switch back to orig: %v", err)
+		}
+		detailBack, _ := st.TokenDetail(created.TokenID)
+		if detailBack.Quota.UsedMicroUSD != 12_000_000 {
+			t.Fatalf("expected orig state.json to retain $12, got %d", detailBack.Quota.UsedMicroUSD)
+		}
+
+		// Unreadable (searchable+writable 0300, ReadDir fails with EACCES) directory must still preserve usage on alias reconfigure.
+		noListDir := filepath.Join(dir, "nolist")
+		if err := os.MkdirAll(noListDir, 0o700); err != nil {
+			t.Fatalf("mkdir nolist: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noListDir, 0o700) })
+		nlOrig := filepath.Join(noListDir, "state.json")
+		nlUpper := filepath.Join(noListDir, "STATE.JSON")
+		stNL := NewStore()
+		stNL.SetClock(func() time.Time { return now })
+		if err := stNL.Configure(PluginConfig{Enabled: true, StateFile: nlOrig}); err != nil {
+			t.Fatalf("configure nolist orig: %v", err)
+		}
+		nlTok, _, err := stNL.CreateToken(CreateTokenInput{Name: "Bob", MultiplierUnits: &mult})
+		if err != nil {
+			t.Fatalf("create bob: %v", err)
+		}
+		stNL.RecordUsage(nlTok.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 5_000_000})
+		if err := os.Chmod(noListDir, 0o300); err == nil {
+			if _, rdErr := os.ReadDir(noListDir); rdErr != nil {
+				if err := stNL.Configure(PluginConfig{Enabled: true, StateFile: nlUpper}); err != nil {
+					t.Fatalf("configure alias in unreadable dir: %v", err)
+				}
+				detNL, _ := stNL.TokenDetail(nlTok.TokenID)
+				if detNL.Quota.UsedMicroUSD != 10_000_000 {
+					t.Fatalf("alias in unreadable dir dropped usage: expected $10, got %d", detNL.Quota.UsedMicroUSD)
+				}
+			}
+			_ = os.Chmod(noListDir, 0o700)
 		}
 	}
 }
