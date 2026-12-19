@@ -88,11 +88,26 @@ export interface KeyUsageSeries {
   models: ModelUsageStats[];
 }
 
+export interface LegacyWeeklyUsageItem {
+  token_id: string;
+  seq_id: number;
+  token_name: string;
+  week_start: number;
+  requests: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  cost_micro_usd: number;
+  models?: ModelUsageStats[];
+}
+
 export interface UsageReportResponse {
   start_ts: number;
   end_ts: number;
   interval_secs: number;
   keys: KeyUsageSeries[];
+  legacy_weekly?: LegacyWeeklyUsageItem[];
 }
 
 export interface ModelPrice {
@@ -133,6 +148,8 @@ export interface LegacyImportResult {
   imported_aliases: number;
   imported_usage?: number;
   skipped_usage?: number;
+  skipped_window_usage?: number;
+  skipped_conflict_usage?: number;
   detected_group?: string;
   notes?: string[];
 }

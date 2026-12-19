@@ -214,6 +214,9 @@ const zhTW: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "快取讀",
   "usage.tooltipEmpty": "此時段無呼叫",
   "usage.modelSplit": "模型拆分",
+  "usage.migratedWeeklyTitle": "遷移本週彙總（按週統計，無逐次時間分佈）",
+  "usage.migratedInline": "本週已遷移（無逐次時間戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "另含遷移本週 {{amount}}",
 
   // Settings view
   "settings.title": "計費與排程設定",
@@ -259,6 +262,8 @@ const zhTW: Record<MessageKey, string> = {
   "settings.migrateUsageImported": "已匯入 {{count}} 筆本週消費紀錄",
   "settings.migrateUsageSkipped": "已略過 {{count}} 筆跨週或缺少時間視窗的消費紀錄（未計入本週，既有本週消費維持不變）",
   "settings.migrateUsageSkippedHint": "若已確認此備份屬於本週，可勾選下方「匯入無時間視窗消費」與「覆寫既有同 ID 權杖」後重新匯入。",
+  "settings.migrateUsageConflict": "已略過 {{count}} 筆衝突或升級前來源不明的本週消費紀錄（為避免重複扣減，既有消費維持不變）",
+  "settings.migrateUsageConflictHint": "此類紀錄無法透過勾選時間視窗選項覆寫；既有本週消費已完整保留，下週一重置後將自動獨立記帳。",
   "settings.migrateForceUnverified": "匯入缺少時間視窗的舊消費紀錄（僅在已核實屬於本週時勾選）",
   "settings.migrateOverwrite": "覆寫既有同 ID 權杖（用於補匯本週消費或更新狀態）",
   "settings.migrateDetectedGroup": "自動辨識憑證檔位：{{group}}",

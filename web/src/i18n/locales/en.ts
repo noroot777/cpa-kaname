@@ -214,6 +214,9 @@ const en: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "Cache read",
   "usage.tooltipEmpty": "No requests",
   "usage.modelSplit": "Models",
+  "usage.migratedWeeklyTitle": "Migrated Weekly Totals (weekly granularity, no per-request timeline)",
+  "usage.migratedInline": "Migrated this week (weekly total, no timestamps): {{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "+ migrated week {{amount}}",
 
   // Settings view
   "settings.title": "Billing & Scheduling",
@@ -259,6 +262,8 @@ const en: Record<MessageKey, string> = {
   "settings.migrateUsageImported": "Imported {{count}} current-week usage record(s)",
   "settings.migrateUsageSkipped": "Skipped {{count}} legacy usage record(s) from a prior week or missing window timestamps (not added; existing current-week spend is unchanged)",
   "settings.migrateUsageSkippedHint": "If you verified this backup belongs to the current week, enable both \"Include unverified usage\" and \"Overwrite existing tokens\" below and re-import.",
+  "settings.migrateUsageConflict": "Skipped {{count}} usage record(s) due to pre-upgrade unknown-provenance spend or conflicting legacy baselines (existing spend kept to prevent double-counting)",
+  "settings.migrateUsageConflictHint": "Enabling the window-timestamp checkbox cannot override this guard; existing spend is preserved and separate source tracking starts fresh after Monday's reset.",
   "settings.migrateForceUnverified": "Include legacy usage missing window timestamps (only if verified for current week)",
   "settings.migrateOverwrite": "Overwrite existing tokens with matching ID (to backfill current-week usage or update state)",
   "settings.migrateDetectedGroup": "Detected credential tier: {{group}}",

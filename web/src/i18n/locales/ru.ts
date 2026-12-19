@@ -214,6 +214,9 @@ const ru: Record<MessageKey, string> = {
   "usage.tooltipCacheRead": "Чтение кэша",
   "usage.tooltipEmpty": "Нет запросов",
   "usage.modelSplit": "Модели",
+  "usage.migratedWeeklyTitle": "Мигрированный расход за неделю (понедельная сводка без меток времени)",
+  "usage.migratedInline": "Мигрировано за неделю (без меток времени): {{requests}} · {{tokens}} токенов · {{cost}}",
+  "usage.migratedCostTag": "+ мигрировано за неделю {{amount}}",
 
   // Settings view
   "settings.title": "Тарифы и планировщик",
@@ -259,6 +262,8 @@ const ru: Record<MessageKey, string> = {
   "settings.migrateUsageImported": "Импортировано записей расхода за текущую неделю: {{count}}",
   "settings.migrateUsageSkipped": "Пропущено записей расхода за прошлую неделю или без метки времени: {{count}} (не добавлены; текущий расход сохранён)",
   "settings.migrateUsageSkippedHint": "Если вы убедились, что резервная копия относится к текущей неделе, отметьте обе опции ниже и повторите импорт.",
+  "settings.migrateUsageConflict": "Пропущено записей расхода из-за неизвестного происхождения до обновления или конфликта баз: {{count}} (текущий расход сохранён во избежание двойного списания)",
+  "settings.migrateUsageConflictHint": "Опция временного окна не снимает эту защиту; текущий расход сохранён, а раздельный учёт начнётся после сброса в понедельник.",
   "settings.migrateForceUnverified": "Включить расход без метки времени окна (только если подтверждено для текущей недели)",
   "settings.migrateOverwrite": "Перезаписать существующие ключи с тем же ID (для доимпорта расхода или обновления статуса)",
   "settings.migrateDetectedGroup": "Определена группа: {{group}}",

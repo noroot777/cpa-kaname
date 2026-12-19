@@ -548,10 +548,23 @@ export default function SettingsView({ toast }: Props) {
                     : ""}
                   {importRes.imported_keys > 0 ? ` · ${t("settings.migrateHint")}` : ""}
                 </div>
-                {(importRes.skipped_usage ?? 0) > 0 && (
+                {((importRes.skipped_window_usage ?? 0) > 0 ||
+                  ((importRes.skipped_usage ?? 0) > 0 && (importRes.skipped_conflict_usage ?? 0) === 0)) && (
                   <div className="billing-error" role="status" style={{ display: "grid", gap: 4 }}>
-                    <strong>{t("settings.migrateUsageSkipped", { count: importRes.skipped_usage ?? 0 })}</strong>
+                    <strong>
+                      {t("settings.migrateUsageSkipped", {
+                        count: importRes.skipped_window_usage ?? importRes.skipped_usage ?? 0,
+                      })}
+                    </strong>
                     <span>{t("settings.migrateUsageSkippedHint")}</span>
+                  </div>
+                )}
+                {(importRes.skipped_conflict_usage ?? 0) > 0 && (
+                  <div className="billing-error" role="status" style={{ display: "grid", gap: 4 }}>
+                    <strong>
+                      {t("settings.migrateUsageConflict", { count: importRes.skipped_conflict_usage ?? 0 })}
+                    </strong>
+                    <span>{t("settings.migrateUsageConflictHint")}</span>
                   </div>
                 )}
               </div>

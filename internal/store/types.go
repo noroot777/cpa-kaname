@@ -184,7 +184,7 @@ type WeeklySourceLedger struct {
 }
 
 // WeeklyLedgerEntry holds current-week usage for one token (reset every Mon 00:00 Asia/Shanghai).
-// Top-level totals are always materialized from Runtime + LegacyBaseline via syncWeeklyTotals.
+// Top-level totals are always materialized from Runtime + LegacyBaseline + Unattributed via syncWeeklyTotals.
 type WeeklyLedgerEntry struct {
 	WeekStart        int64                       `json:"week_start"`
 	UsedMicroUSD     int64                       `json:"used_micro_usd"`
@@ -199,6 +199,7 @@ type WeeklyLedgerEntry struct {
 	ByModel          map[string]*ModelUsageStats `json:"by_model,omitempty"`
 	Runtime          *WeeklySourceLedger         `json:"runtime,omitempty"`
 	LegacyBaseline   *WeeklySourceLedger         `json:"legacy_baseline,omitempty"`
+	Unattributed     *WeeklySourceLedger         `json:"unattributed,omitempty"`
 }
 
 // TimeBucket aggregates requests and tokens for one 5-minute window for one key.
@@ -305,12 +306,29 @@ type KeyUsageSeries struct {
 	Models           []ModelUsageStats `json:"models"`
 }
 
+// LegacyWeeklyUsageItem represents migrated current-week spend that has weekly
+// granularity only (no per-request timestamps) and cannot be plotted on 5-minute buckets.
+type LegacyWeeklyUsageItem struct {
+	TokenID          string            `json:"token_id"`
+	SeqID            int               `json:"seq_id"`
+	TokenName        string            `json:"token_name"`
+	WeekStart        int64             `json:"week_start"`
+	Requests         int64             `json:"requests"`
+	InputTokens      int64             `json:"input_tokens"`
+	OutputTokens     int64             `json:"output_tokens"`
+	CacheReadTokens  int64             `json:"cache_read_tokens"`
+	CacheWriteTokens int64             `json:"cache_write_tokens"`
+	CostMicroUSD     int64             `json:"cost_micro_usd"`
+	Models           []ModelUsageStats `json:"models,omitempty"`
+}
+
 // UsageReportResponse is returned by GET .../usage.
 type UsageReportResponse struct {
-	StartTS      int64            `json:"start_ts"`
-	EndTS        int64            `json:"end_ts"`
-	IntervalSecs int64            `json:"interval_secs"`
-	Keys         []KeyUsageSeries `json:"keys"`
+	StartTS      int64                   `json:"start_ts"`
+	EndTS        int64                   `json:"end_ts"`
+	IntervalSecs int64                   `json:"interval_secs"`
+	Keys         []KeyUsageSeries        `json:"keys"`
+	LegacyWeekly []LegacyWeeklyUsageItem `json:"legacy_weekly,omitempty"`
 }
 
 // NormalizeStringList trims, deduplicates (case-preserving, case-insensitive dedup), and drops blanks.

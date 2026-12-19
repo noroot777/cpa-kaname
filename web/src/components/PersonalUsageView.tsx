@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PersonalUsageResponse } from "../types";
 import { dashboardApi } from "../api/client";
-import { formatCompact, formatDateTime, formatNum, multiple, percentage, quotaStatus, usd } from "../lib/format";
+import { formatCompact, formatDateTime, formatNum, multiple, percentage, quotaStatus, tokenTotal, usd } from "../lib/format";
 import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n, type MessageKey } from "../i18n";
 import UsageHistogram from "./UsageHistogram";
 
@@ -132,6 +132,7 @@ export default function PersonalUsageView() {
   const q = data.detail.quota;
   const st = quotaStatus(q);
   const series = data.activity.keys[0];
+  const legacyWeekly = data.activity.legacy_weekly?.[0];
 
   return (
     <div style={{ maxWidth: 660, margin: "0 auto", display: "grid", gap: 18 }}>
@@ -203,7 +204,26 @@ export default function PersonalUsageView() {
           </select>
         </div>
         {series && series.total > 0 ? (
-          <UsageHistogram item={series} range={data.activity} compact />
+          <>
+            <UsageHistogram item={series} range={data.activity} compact />
+            {legacyWeekly && (
+              <div className="billing-callout billing-mono" style={{ marginTop: 12 }}>
+                {t("usage.migratedInline", {
+                  requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
+                  tokens: formatCompact(tokenTotal(legacyWeekly)),
+                  cost: usd(legacyWeekly.cost_micro_usd),
+                })}
+              </div>
+            )}
+          </>
+        ) : legacyWeekly ? (
+          <div className="billing-callout billing-mono">
+            {t("usage.migratedInline", {
+              requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
+              tokens: formatCompact(tokenTotal(legacyWeekly)),
+              cost: usd(legacyWeekly.cost_micro_usd),
+            })}
+          </div>
         ) : (
           <p className="billing-note">{t("drawer.noCalls")}</p>
         )}

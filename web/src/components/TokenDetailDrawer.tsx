@@ -10,6 +10,7 @@ import {
   multiple,
   percentage,
   quotaStatus,
+  tokenTotal,
   usd,
 } from "../lib/format";
 import { useT, type MessageKey } from "../i18n";
@@ -118,6 +119,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
   const q = detail?.quota ?? token;
   const status = q ? quotaStatus(q) : null;
   const series = usage?.keys.find((k) => k.token_id === token?.token_id);
+  const legacyWeekly = usage?.legacy_weekly?.find((k) => k.token_id === token?.token_id);
 
   async function copyKey() {
     if (!q?.plain_key) {
@@ -274,7 +276,26 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
             ) : !usage ? (
               <p className="billing-note">{t("common.loading")}</p>
             ) : series && series.total > 0 ? (
-              <UsageHistogram item={series} range={usage} compact />
+              <>
+                <UsageHistogram item={series} range={usage} compact />
+                {legacyWeekly && (
+                  <div className="billing-callout billing-mono" style={{ marginTop: 12 }}>
+                    {t("usage.migratedInline", {
+                      requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
+                      tokens: formatCompact(tokenTotal(legacyWeekly)),
+                      cost: usd(legacyWeekly.cost_micro_usd),
+                    })}
+                  </div>
+                )}
+              </>
+            ) : legacyWeekly ? (
+              <div className="billing-callout billing-mono">
+                {t("usage.migratedInline", {
+                  requests: t("common.requests", { count: formatNum(legacyWeekly.requests) }),
+                  tokens: formatCompact(tokenTotal(legacyWeekly)),
+                  cost: usd(legacyWeekly.cost_micro_usd),
+                })}
+              </div>
             ) : (
               <p className="billing-note">{t("drawer.noCalls")}</p>
             )}

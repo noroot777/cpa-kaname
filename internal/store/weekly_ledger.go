@@ -25,99 +25,132 @@ func cloneWeeklySource(in *WeeklySourceLedger) *WeeklySourceLedger {
 	return &cp
 }
 
-// ensureWeeklyRuntime returns entry.Runtime, lazily promoting top-level fields from
-// pre-source-separation persisted state files so upgrades remain 100% lossless.
-func ensureWeeklyRuntime(entry *WeeklyLedgerEntry) *WeeklySourceLedger {
-	if entry.Runtime != nil {
-		if entry.Runtime.ByModel == nil {
-			entry.Runtime.ByModel = make(map[string]*ModelUsageStats)
+func sourceHasData(src *WeeklySourceLedger) bool {
+	if src == nil {
+		return false
+	}
+	if src.UsedMicroUSD > 0 || src.Requests > 0 || src.Failed > 0 ||
+		src.InputTokens > 0 || src.OutputTokens > 0 ||
+		src.CacheReadTokens > 0 || src.CacheWriteTokens > 0 || src.ReasoningTokens > 0 {
+		return true
+	}
+	for _, d := range src.DailyMicroUSD {
+		if d > 0 {
+			return true
 		}
-		return entry.Runtime
 	}
-	rt := &WeeklySourceLedger{
-		ByModel: make(map[string]*ModelUsageStats),
+	return len(src.ByModel) > 0
+}
+
+func entryTopLevelHasData(entry *WeeklyLedgerEntry) bool {
+	if entry == nil {
+		return false
 	}
-	if entry.LegacyBaseline == nil {
-		rt.UsedMicroUSD = entry.UsedMicroUSD
-		rt.Requests = entry.Requests
-		rt.Failed = entry.Failed
-		rt.InputTokens = entry.InputTokens
-		rt.OutputTokens = entry.OutputTokens
-		rt.CacheReadTokens = entry.CacheReadTokens
-		rt.CacheWriteTokens = entry.CacheWriteTokens
-		rt.ReasoningTokens = entry.ReasoningTokens
-		rt.DailyMicroUSD = entry.DailyMicroUSD
+	if entry.UsedMicroUSD > 0 || entry.Requests > 0 || entry.Failed > 0 ||
+		entry.InputTokens > 0 || entry.OutputTokens > 0 ||
+		entry.CacheReadTokens > 0 || entry.CacheWriteTokens > 0 || entry.ReasoningTokens > 0 {
+		return true
+	}
+	for _, d := range entry.DailyMicroUSD {
+		if d > 0 {
+			return true
+		}
+	}
+	return len(entry.ByModel) > 0
+}
+
+// ensureWeeklyRuntime initializes Runtime (and preserves pre-upgrade unknown-provenance totals
+// in Unattributed rather than misattributing them to Runtime) so upgrading from older state files
+// never double-counts previously migrated spend on re-import.
+func ensureWeeklyRuntime(entry *WeeklyLedgerEntry) *WeeklySourceLedger {
+	if entry.Runtime == nil && entry.LegacyBaseline == nil && entry.Unattributed == nil && entryTopLevelHasData(entry) {
+		unattr := &WeeklySourceLedger{
+			UsedMicroUSD:     entry.UsedMicroUSD,
+			Requests:         entry.Requests,
+			Failed:           entry.Failed,
+			InputTokens:      entry.InputTokens,
+			OutputTokens:     entry.OutputTokens,
+			CacheReadTokens:  entry.CacheReadTokens,
+			CacheWriteTokens: entry.CacheWriteTokens,
+			ReasoningTokens:  entry.ReasoningTokens,
+			DailyMicroUSD:    entry.DailyMicroUSD,
+			ByModel:          make(map[string]*ModelUsageStats, len(entry.ByModel)),
+		}
 		for k, v := range entry.ByModel {
 			if v != nil {
 				mv := *v
-				rt.ByModel[k] = &mv
+				unattr.ByModel[k] = &mv
 			}
 		}
+		entry.Unattributed = unattr
 	}
-	entry.Runtime = rt
-	return rt
+	if entry.Runtime == nil {
+		entry.Runtime = &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)}
+	} else if entry.Runtime.ByModel == nil {
+		entry.Runtime.ByModel = make(map[string]*ModelUsageStats)
+	}
+	return entry.Runtime
 }
 
 // syncWeeklyTotals deterministically materializes all top-level WeeklyLedgerEntry totals
-// as Runtime + LegacyBaseline so UsedMicroUSD, Requests, Tokens, and ByModel always agree.
+// as Runtime + LegacyBaseline + Unattributed so UsedMicroUSD, Requests, Tokens, and ByModel always agree.
 func syncWeeklyTotals(entry *WeeklyLedgerEntry) {
 	if entry == nil {
 		return
 	}
 	rt := ensureWeeklyRuntime(entry)
-	leg := entry.LegacyBaseline
 
-	entry.UsedMicroUSD = rt.UsedMicroUSD
-	entry.Requests = rt.Requests
-	entry.Failed = rt.Failed
-	entry.InputTokens = rt.InputTokens
-	entry.OutputTokens = rt.OutputTokens
-	entry.CacheReadTokens = rt.CacheReadTokens
-	entry.CacheWriteTokens = rt.CacheWriteTokens
-	entry.ReasoningTokens = rt.ReasoningTokens
-	entry.DailyMicroUSD = rt.DailyMicroUSD
+	entry.UsedMicroUSD = 0
+	entry.Requests = 0
+	entry.Failed = 0
+	entry.InputTokens = 0
+	entry.OutputTokens = 0
+	entry.CacheReadTokens = 0
+	entry.CacheWriteTokens = 0
+	entry.ReasoningTokens = 0
+	entry.DailyMicroUSD = [7]int64{}
 
-	combined := make(map[string]*ModelUsageStats, len(rt.ByModel))
-	addModel := func(mName string, src *ModelUsageStats) {
+	combined := make(map[string]*ModelUsageStats)
+	addSource := func(src *WeeklySourceLedger) {
 		if src == nil {
 			return
 		}
-		dst := combined[mName]
-		if dst == nil {
-			cp := *src
-			cp.Model = mName
-			combined[mName] = &cp
-			return
+		entry.UsedMicroUSD += src.UsedMicroUSD
+		entry.Requests += src.Requests
+		entry.Failed += src.Failed
+		entry.InputTokens += src.InputTokens
+		entry.OutputTokens += src.OutputTokens
+		entry.CacheReadTokens += src.CacheReadTokens
+		entry.CacheWriteTokens += src.CacheWriteTokens
+		entry.ReasoningTokens += src.ReasoningTokens
+		for i := 0; i < 7; i++ {
+			entry.DailyMicroUSD[i] += src.DailyMicroUSD[i]
 		}
-		dst.Requests += src.Requests
-		dst.Failed += src.Failed
-		dst.InputTokens += src.InputTokens
-		dst.OutputTokens += src.OutputTokens
-		dst.CacheReadTokens += src.CacheReadTokens
-		dst.CacheWriteTokens += src.CacheWriteTokens
-		dst.ReasoningTokens += src.ReasoningTokens
-		dst.CostMicroUSD += src.CostMicroUSD
+		for mName, ms := range src.ByModel {
+			if ms == nil {
+				continue
+			}
+			dst := combined[mName]
+			if dst == nil {
+				cp := *ms
+				cp.Model = mName
+				combined[mName] = &cp
+				continue
+			}
+			dst.Requests += ms.Requests
+			dst.Failed += ms.Failed
+			dst.InputTokens += ms.InputTokens
+			dst.OutputTokens += ms.OutputTokens
+			dst.CacheReadTokens += ms.CacheReadTokens
+			dst.CacheWriteTokens += ms.CacheWriteTokens
+			dst.ReasoningTokens += ms.ReasoningTokens
+			dst.CostMicroUSD += ms.CostMicroUSD
+		}
 	}
 
-	for mName, ms := range rt.ByModel {
-		addModel(mName, ms)
-	}
-	if leg != nil {
-		entry.UsedMicroUSD += leg.UsedMicroUSD
-		entry.Requests += leg.Requests
-		entry.Failed += leg.Failed
-		entry.InputTokens += leg.InputTokens
-		entry.OutputTokens += leg.OutputTokens
-		entry.CacheReadTokens += leg.CacheReadTokens
-		entry.CacheWriteTokens += leg.CacheWriteTokens
-		entry.ReasoningTokens += leg.ReasoningTokens
-		for i := 0; i < 7; i++ {
-			entry.DailyMicroUSD[i] += leg.DailyMicroUSD[i]
-		}
-		for mName, ms := range leg.ByModel {
-			addModel(mName, ms)
-		}
-	}
+	addSource(rt)
+	addSource(entry.LegacyBaseline)
+	addSource(entry.Unattributed)
 	entry.ByModel = combined
 }
 
@@ -160,10 +193,21 @@ func sourceEqual(a, b *WeeklySourceLedger) bool {
 
 // reconcileLegacyBaseline ensures repeated imports from cpa-key-policy are idempotent,
 // older snapshots never regress a newer legacy baseline, newer cumulative snapshots
-// advance cleanly, and incomparable snapshots from conflicting sources are rejected explicitly.
-func reconcileLegacyBaseline(existing, incoming *WeeklySourceLedger) (*WeeklySourceLedger, legacyBaselineAction) {
+// advance cleanly, and entries with pre-upgrade Unattributed spend or incomparable
+// snapshots are rejected explicitly instead of double-counting.
+func reconcileLegacyBaseline(entry *WeeklyLedgerEntry, incoming *WeeklySourceLedger) (*WeeklySourceLedger, legacyBaselineAction) {
 	if incoming == nil {
-		return cloneWeeklySource(existing), legacyBaselineUnchanged
+		if entry == nil {
+			return nil, legacyBaselineUnchanged
+		}
+		return cloneWeeklySource(entry.LegacyBaseline), legacyBaselineUnchanged
+	}
+	if entry != nil && sourceHasData(entry.Unattributed) {
+		return cloneWeeklySource(entry.LegacyBaseline), legacyBaselineConflict
+	}
+	var existing *WeeklySourceLedger
+	if entry != nil {
+		existing = entry.LegacyBaseline
 	}
 	if existing == nil {
 		return cloneWeeklySource(incoming), legacyBaselineApplied
@@ -206,7 +250,6 @@ func buildLegacyWeeklySource(lu *LegacyUsageState, weekStart, resetsAt int64, fo
 		sumOut += ms.OutputTokens
 		sumCR += ms.CacheReadTokens
 	}
-	// Guarantee the legacy baseline itself never has totals smaller than its own model breakdown.
 	if sumCost > src.UsedMicroUSD {
 		src.UsedMicroUSD = sumCost
 	}

@@ -71,13 +71,15 @@ type LegacyImportOptions struct {
 
 // LegacyImportResult summarizes the migration outcome.
 type LegacyImportResult struct {
-	ImportedKeys    int      `json:"imported_keys"`
-	SkippedKeys     int      `json:"skipped_keys"`
-	ImportedAliases int      `json:"imported_aliases"`
-	ImportedUsage   int      `json:"imported_usage,omitempty"`
-	SkippedUsage    int      `json:"skipped_usage,omitempty"`
-	DetectedGroup   string   `json:"detected_group,omitempty"`
-	Notes           []string `json:"notes,omitempty"`
+	ImportedKeys         int      `json:"imported_keys"`
+	SkippedKeys          int      `json:"skipped_keys"`
+	ImportedAliases      int      `json:"imported_aliases"`
+	ImportedUsage        int      `json:"imported_usage,omitempty"`
+	SkippedUsage         int      `json:"skipped_usage,omitempty"`
+	SkippedWindowUsage   int      `json:"skipped_window_usage,omitempty"`
+	SkippedConflictUsage int      `json:"skipped_conflict_usage,omitempty"`
+	DetectedGroup        string   `json:"detected_group,omitempty"`
+	Notes                []string `json:"notes,omitempty"`
 }
 
 func legacyWindowHasSpend(win LegacyUsageWindow) bool {
@@ -209,6 +211,8 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 			revision := 1
 			plainKey := ""
 			keyPreview := lk.KeyPreview
+			credGroup := detectedGroup
+			var allowedModels, blockedModels, allowedAccounts, blockedAccounts []string
 			if existsID {
 				seqID = prev.SeqID
 				revision = prev.Revision + 1
@@ -217,6 +221,15 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				if prev.KeyHash == hash && prev.PlainKey != "" {
 					plainKey = prev.PlainKey
 					keyPreview = prev.KeyPreview
+				}
+				// Preserve cpa-kaname scope restrictions absent from the legacy schema so
+				// overwrite/backfill imports NEVER widen a token's allowed models/accounts/group.
+				allowedModels = cloneStrings(prev.AllowedModels)
+				blockedModels = cloneStrings(prev.BlockedModels)
+				allowedAccounts = cloneStrings(prev.AllowedAccounts)
+				blockedAccounts = cloneStrings(prev.BlockedAccounts)
+				if prev.CredentialGroup != "" {
+					credGroup = prev.CredentialGroup
 				}
 			} else {
 				stagedSeqID++
@@ -233,7 +246,11 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				KeyPreview:          keyPreview,
 				MultiplierUnits:     mult,
 				RPM:                 lk.RPM,
-				CredentialGroup:     detectedGroup,
+				CredentialGroup:     credGroup,
+				AllowedModels:       allowedModels,
+				BlockedModels:       blockedModels,
+				AllowedAccounts:     allowedAccounts,
+				BlockedAccounts:     blockedAccounts,
 				AllowModelsEndpoint: lk.AllowModelsEndpoint,
 				CreatedAt:           createdAt,
 				UpdatedAt:           updatedAt,
@@ -259,7 +276,7 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 						ensureWeeklyRuntime(curEntry)
 					}
 
-					nextBaseline, action := reconcileLegacyBaseline(curEntry.LegacyBaseline, incomingBaseline)
+					nextBaseline, action := reconcileLegacyBaseline(curEntry, incomingBaseline)
 					switch action {
 					case legacyBaselineApplied:
 						curEntry.LegacyBaseline = nextBaseline
@@ -268,13 +285,14 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 						importedLegacyBaselines[recCopy.ID] = cloneWeeklySource(nextBaseline)
 						res.ImportedUsage++
 					case legacyBaselineUnchanged:
-						// Already up-to-date (repeat import or older backup from the same legacy source).
 						res.ImportedUsage++
 					case legacyBaselineConflict:
 						conflicts++
+						res.SkippedConflictUsage++
 						res.SkippedUsage++
 					}
 				} else {
+					res.SkippedWindowUsage++
 					res.SkippedUsage++
 				}
 			}
@@ -385,12 +403,11 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 	if result.ImportedKeys > 0 {
 		result.Notes = append(result.Notes, "Original key hashes preserved so existing cpa_... keys keep authenticating; plaintext backfills on next request or via key rotation.")
 	}
-	if result.SkippedUsage > 0 {
-		if conflictUsageCount > 0 {
-			result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) due to prior/unverified week windows or conflicting legacy baselines.", result.SkippedUsage))
-		} else {
-			result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedUsage))
-		}
+	if result.SkippedWindowUsage > 0 {
+		result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedWindowUsage))
+	}
+	if result.SkippedConflictUsage > 0 || conflictUsageCount > 0 {
+		result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) due to pre-upgrade unknown-provenance spend or conflicting legacy baselines.", result.SkippedConflictUsage))
 	}
 	return result, nil
 }

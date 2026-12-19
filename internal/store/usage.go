@@ -193,7 +193,8 @@ func (s *Store) rolloverWeekIfNeededLocked(currentWeekStart int64) {
 
 // QueryUsage aggregates 5-minute buckets over [startTS, endTS] into an adaptive display interval.
 func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResponse {
-	now := s.now().Unix()
+	nowTime := s.now()
+	now := nowTime.Unix()
 	if endTS <= 0 {
 		endTS = now
 	}
@@ -202,6 +203,8 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 	}
 	span := endTS - startTS
 	interval := pickIntervalSecs(span)
+	weekStart, resetsAt := WeekBounds(nowTime)
+	overlapsCurrentWeek := endTS >= weekStart && startTS < resetsAt
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -218,10 +221,41 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 	}
 
 	seriesList := make([]KeyUsageSeries, 0, len(targetIDs))
+	legacyWeekly := make([]LegacyWeeklyUsageItem, 0)
 	for _, id := range targetIDs {
 		tok := s.tokens[id]
 		if tok == nil {
 			continue
+		}
+		if overlapsCurrentWeek {
+			if entry := s.weekly[id]; entry != nil && entry.WeekStart == weekStart && sourceHasData(entry.LegacyBaseline) {
+				leg := entry.LegacyBaseline
+				modelsOut := make([]ModelUsageStats, 0, len(leg.ByModel))
+				for _, ms := range leg.ByModel {
+					if ms != nil {
+						modelsOut = append(modelsOut, *ms)
+					}
+				}
+				sort.Slice(modelsOut, func(i, j int) bool {
+					if modelsOut[i].CostMicroUSD != modelsOut[j].CostMicroUSD {
+						return modelsOut[i].CostMicroUSD > modelsOut[j].CostMicroUSD
+					}
+					return modelsOut[i].Model < modelsOut[j].Model
+				})
+				legacyWeekly = append(legacyWeekly, LegacyWeeklyUsageItem{
+					TokenID:          tok.ID,
+					SeqID:            tok.SeqID,
+					TokenName:        tok.Name,
+					WeekStart:        weekStart,
+					Requests:         leg.Requests,
+					InputTokens:      leg.InputTokens,
+					OutputTokens:     leg.OutputTokens,
+					CacheReadTokens:  leg.CacheReadTokens,
+					CacheWriteTokens: leg.CacheWriteTokens,
+					CostMicroUSD:     leg.UsedMicroUSD,
+					Models:           modelsOut,
+				})
+			}
 		}
 		rawBuckets := s.buckets[id]
 		merged := make(map[int64]*TimeBucket)
@@ -317,11 +351,19 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 		return seriesList[i].SeqID < seriesList[j].SeqID
 	})
 
+	sort.Slice(legacyWeekly, func(i, j int) bool {
+		if legacyWeekly[i].CostMicroUSD != legacyWeekly[j].CostMicroUSD {
+			return legacyWeekly[i].CostMicroUSD > legacyWeekly[j].CostMicroUSD
+		}
+		return legacyWeekly[i].SeqID < legacyWeekly[j].SeqID
+	})
+
 	return UsageReportResponse{
 		StartTS:      startTS,
 		EndTS:        endTS,
 		IntervalSecs: interval,
 		Keys:         seriesList,
+		LegacyWeekly: legacyWeekly,
 	}
 }
 

@@ -489,3 +489,162 @@ func TestBackfillHashGuardAndSamePathRebuildsDeletedStateFile(t *testing.T) {
 		t.Fatalf("expected state file rebuilt on same-path reconfigure: %v", err)
 	}
 }
+
+func TestOverwriteImportPreservesExistingTokenPermissions(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, loc)
+	st, _ := newTestStore(t, now)
+
+	_, plain, err := st.CreateToken(CreateTokenInput{
+		ID:              "alice",
+		Name:            "Alice",
+		CredentialGroup: "pro",
+		AllowedModels:   []string{"gpt-5*"},
+		BlockedModels:   []string{"gpt-5.4-pro"},
+		AllowedAccounts: []string{"alice@example.com"},
+		BlockedAccounts: []string{"bob@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("create scoped token: %v", err)
+	}
+	hash, _ := HashKey(plain)
+
+	legacyRaw := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50,"allow_models_endpoint":true}],
+		"aliases": [{"alias":"gpt-5.4","targets":[{"provider":"codex","target_model":"gpt-5.4","group":"free"}]}],
+		"usage": {"alice": {"weekly": {"total_usd": 5.0, "call_count": 2, "window_start": "2026-12-14T08:00:00+08:00"}}}
+	}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: legacyRaw, OverwriteExisting: true}); err != nil {
+		t.Fatalf("overwrite import: %v", err)
+	}
+
+	d, err := st.TokenDetail("alice")
+	if err != nil {
+		t.Fatalf("TokenDetail: %v", err)
+	}
+	if d.Quota.CredentialGroup != "pro" ||
+		len(d.Quota.AllowedModels) != 1 || d.Quota.AllowedModels[0] != "gpt-5*" ||
+		len(d.Quota.BlockedModels) != 1 || d.Quota.BlockedModels[0] != "gpt-5.4-pro" ||
+		len(d.Quota.AllowedAccounts) != 1 || d.Quota.AllowedAccounts[0] != "alice@example.com" ||
+		len(d.Quota.BlockedAccounts) != 1 || d.Quota.BlockedAccounts[0] != "bob@example.com" {
+		t.Fatalf("overwrite import wiped or altered existing permissions: %+v", d.Quota)
+	}
+
+	// Disallowed model must STILL be rejected after overwrite import.
+	dec := st.Authenticate("POST", "/v1/responses", map[string][]string{"Authorization": {"Bearer " + plain}}, nil, []byte(`{"model":"claude-sonnet-4"}`))
+	if dec.Allowed {
+		t.Fatalf("disallowed model passed auth after overwrite import")
+	}
+}
+
+func TestUpgradedPreProvenanceStateDoesNotDoubleCountOnReimport(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, loc)
+	weekStart, _ := WeekBounds(now)
+
+	plain := "cpa_upgrade_reimport_secret_123456"
+	hash, _ := HashKey(plain)
+	statePath := filepath.Join(t.TempDir(), "legacy-schema-state.json")
+
+	// Pre-source-separation state.json: no runtime / legacy_baseline / unattributed fields.
+	oldStateJSON := `{
+		"version": 1,
+		"next_seq_id": 2,
+		"settings": {"revision": 1, "base_micro_usd": 50000000, "timezone": "Asia/Shanghai", "global_weighted_round_robin": true},
+		"tokens": [{
+			"id": "alice", "seq_id": 1, "name": "Alice", "status": "active", "revision": 1,
+			"key_hash": "` + hash + `", "key_preview": "cpa_upg…3456",
+			"multiplier_units": 10000, "allow_models_endpoint": true
+		}],
+		"weekly": {
+			"alice": {
+				"week_start": ` + formatInt64(weekStart) + `,
+				"used_micro_usd": 30000000,
+				"requests": 3,
+				"input_tokens": 300000
+			}
+		}
+	}`
+	if err := os.WriteFile(statePath, []byte(oldStateJSON), 0o600); err != nil {
+		t.Fatalf("write old schema state: %v", err)
+	}
+
+	st := NewStore()
+	st.SetClock(func() time.Time { return now })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: statePath}); err != nil {
+		t.Fatalf("configure upgraded store: %v", err)
+	}
+
+	// Even after new runtime usage ($5 = 500k output @ $10/1M), Unattributed provenance must remain protected.
+	st.RecordUsage("alice", "", "gpt-5.4", false, UsageDetail{OutputTokens: 500_000})
+
+	reimportRaw := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_upg…3456","weekly_limit_usd":50}],
+		"usage": {"alice": {"weekly": {"total_usd": 30.0, "call_count": 3, "input_tokens": 300000, "window_start": "2026-12-14T08:00:00+08:00"}}}
+	}`
+	res, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: reimportRaw, OverwriteExisting: true})
+	if err != nil {
+		t.Fatalf("reimport after upgrade: %v", err)
+	}
+	if res.SkippedConflictUsage != 1 || res.SkippedWindowUsage != 0 || res.SkippedUsage != 1 {
+		t.Fatalf("expected structured conflict skip on pre-upgrade unknown provenance, got %+v", res)
+	}
+
+	d, _ := st.TokenDetail("alice")
+	if d.Quota.UsedMicroUSD != 35_000_000 {
+		t.Fatalf("pre-upgrade spend double-counted on reimport: got %d, want 35000000", d.Quota.UsedMicroUSD)
+	}
+	dec := st.Authenticate("POST", "/v1/responses", map[string][]string{"Authorization": {"Bearer " + plain}}, nil, []byte(`{"model":"gpt-5.4"}`))
+	if !dec.Allowed {
+		t.Fatalf("alice wrongly locked out after reimport: reason=%s", dec.Reason)
+	}
+}
+
+func TestQueryUsageSurfacesMigratedLegacyWeeklyTotals(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, loc)
+	st, _ := newTestStore(t, now)
+
+	hash, _ := HashKey("cpa_migrated_overview_secret_99999")
+	raw := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_mig…9999","weekly_limit_usd":50}],
+		"usage": {"alice": {"weekly": {"total_usd": 12.0, "call_count": 7, "input_tokens": 100000, "window_start": "2026-12-14T08:00:00+08:00"}}}
+	}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: raw}); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	report := st.QueryUsage("", now.Add(-7*24*time.Hour).Unix(), now.Unix())
+	if len(report.Keys) != 0 {
+		t.Fatalf("expected zero fabricated 5-minute buckets, got %d keys", len(report.Keys))
+	}
+	if len(report.LegacyWeekly) != 1 || report.LegacyWeekly[0].CostMicroUSD != 12_000_000 || report.LegacyWeekly[0].Requests != 7 || report.LegacyWeekly[0].InputTokens != 100_000 {
+		t.Fatalf("expected LegacyWeekly summary for alice, got %+v", report.LegacyWeekly)
+	}
+}
+
+func formatInt64(v int64) string {
+	return time.Unix(v, 0).Format("2006")[:0] + itoa64(v)
+}
+
+func itoa64(v int64) string {
+	if v == 0 {
+		return "0"
+	}
+	neg := v < 0
+	if neg {
+		v = -v
+	}
+	var buf [24]byte
+	i := len(buf)
+	for v > 0 {
+		i--
+		buf[i] = byte('0' + v%10)
+		v /= 10
+	}
+	if neg {
+		i--
+		buf[i] = '-'
+	}
+	return string(buf[i:])
+}

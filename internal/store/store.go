@@ -218,7 +218,9 @@ func (s *Store) Configure(cfg PluginConfig) error {
 		}
 		for id, entry := range loaded.Weekly {
 			if entry != nil {
-				nextWeekly[id] = cloneWeeklyEntry(entry)
+				cp := cloneWeeklyEntry(entry)
+				ensureWeeklyRuntime(cp)
+				nextWeekly[id] = cp
 			}
 		}
 		if loaded.PreviousWeek != nil {
@@ -636,6 +638,7 @@ func cloneWeeklyEntry(in *WeeklyLedgerEntry) *WeeklyLedgerEntry {
 	}
 	cp.Runtime = cloneWeeklySource(in.Runtime)
 	cp.LegacyBaseline = cloneWeeklySource(in.LegacyBaseline)
+	cp.Unattributed = cloneWeeklySource(in.Unattributed)
 	return &cp
 }
 

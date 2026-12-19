@@ -212,6 +212,9 @@ const zhCN = {
   "usage.tooltipCacheRead": "缓存读",
   "usage.tooltipEmpty": "此时段无调用",
   "usage.modelSplit": "模型拆分",
+  "usage.migratedWeeklyTitle": "迁移本周汇总（按周统计，无逐次时间分布）",
+  "usage.migratedInline": "本周已迁移（无逐次时间戳）：{{requests}} · {{tokens}} tokens · {{cost}}",
+  "usage.migratedCostTag": "另含迁移本周 {{amount}}",
 
   // Settings view
   "settings.title": "计费与调度设置",
@@ -257,6 +260,8 @@ const zhCN = {
   "settings.migrateUsageImported": "已导入 {{count}} 条本周消费记录",
   "settings.migrateUsageSkipped": "已跳过 {{count}} 条跨周或缺少时间窗口的消费记录（未计入本周，已有本周消费保持不变）",
   "settings.migrateUsageSkippedHint": "如已确认该备份属于本周，可勾选下方「导入无时间窗口消费」与「覆盖已有同 ID 令牌」后重新导入。",
+  "settings.migrateUsageConflict": "已跳过 {{count}} 条冲突或升级前来源不明的本周消费记录（为避免重复扣减，已有消费保持不变）",
+  "settings.migrateUsageConflictHint": "此类记录无法通过勾选时间窗口选项覆盖；已有本周消费已完整保留，下周一重置后将自动独立记账。",
   "settings.migrateForceUnverified": "导入缺少时间窗口的旧消费记录（仅在已核实属于本周时勾选）",
   "settings.migrateOverwrite": "覆盖已有同 ID 令牌（用于补导本周消费或更新状态）",
   "settings.migrateDetectedGroup": "自动识别凭证档位：{{group}}",

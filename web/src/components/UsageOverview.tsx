@@ -57,6 +57,8 @@ export default function UsageOverview() {
   }, [hours, load]);
 
   const keys = report?.keys ?? [];
+  const legacyWeekly = report?.legacy_weekly ?? [];
+
   const totals = useMemo(() => {
     return keys.reduce(
       (acc, k) => ({
@@ -72,6 +74,21 @@ export default function UsageOverview() {
     );
   }, [keys]);
 
+  const legacyTotals = useMemo(() => {
+    return legacyWeekly.reduce(
+      (acc, item) => ({
+        calls: acc.calls + item.requests,
+        tokens: acc.tokens + tokenTotal(item),
+        input: acc.input + item.input_tokens,
+        output: acc.output + item.output_tokens,
+        cacheRead: acc.cacheRead + item.cache_read_tokens,
+        cacheWrite: acc.cacheWrite + item.cache_write_tokens,
+        cost: acc.cost + item.cost_micro_usd,
+      }),
+      { calls: 0, tokens: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 },
+    );
+  }, [legacyWeekly]);
+
   const maxKeyTokens = useMemo(
     () => keys.reduce((m, k) => Math.max(m, tokenTotal(k)), 1),
     [keys],
@@ -85,6 +102,7 @@ export default function UsageOverview() {
           {report && (
             <p className="billing-note billing-mono">
               {formatDateTime(report.start_ts)} — {formatDateTime(report.end_ts)} · {t("usage.totalCost", { amount: usd(totals.cost) })}
+              {legacyTotals.cost > 0 ? ` · ${t("usage.migratedCostTag", { amount: usd(legacyTotals.cost) })}` : ""}
             </p>
           )}
         </div>
@@ -138,7 +156,7 @@ export default function UsageOverview() {
 
       {loading && !report ? (
         <div className="billing-panel"><p className="billing-empty">{t("usage.loadingData")}</p></div>
-      ) : keys.length === 0 ? (
+      ) : keys.length === 0 && legacyWeekly.length === 0 ? (
         <div className="billing-panel"><p className="billing-empty">{t("usage.emptyData")}</p></div>
       ) : (
         <div style={{ display: "grid", gap: 14 }}>
@@ -147,6 +165,46 @@ export default function UsageOverview() {
               <UsageHistogram item={item} range={report!} maxKeyTokens={maxKeyTokens} />
             </section>
           ))}
+
+          {legacyWeekly.length > 0 && (
+            <section className="billing-panel">
+              <div className="billing-panel-header">
+                <h2>{t("usage.migratedWeeklyTitle")}</h2>
+                <span className="billing-badge billing-mono">
+                  {t("common.requests", { count: formatNum(legacyTotals.calls) })} · {formatCompact(legacyTotals.tokens)} tokens · {usd(legacyTotals.cost)}
+                </span>
+              </div>
+              <div className="billing-table-wrap">
+                <table className="billing-table">
+                  <thead>
+                    <tr>
+                      <th>{t("tokens.colToken")}</th>
+                      <th>{t("usage.statCalls")}</th>
+                      <th>{t("usage.statInput")}</th>
+                      <th>{t("usage.statOutput")}</th>
+                      <th>{t("usage.statCacheRead")}</th>
+                      <th>{t("usage.tooltipCost")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {legacyWeekly.map((item) => (
+                      <tr key={item.token_id}>
+                        <td>
+                          <strong>{item.token_name || t("usage.tokenFallback", { id: item.seq_id })}</strong>
+                          <small className="billing-mono">#{item.seq_id}</small>
+                        </td>
+                        <td className="billing-mono">{formatNum(item.requests)}</td>
+                        <td className="billing-mono tone-in">{formatCompact(item.input_tokens)}</td>
+                        <td className="billing-mono tone-out">{formatCompact(item.output_tokens)}</td>
+                        <td className="billing-mono tone-cache-r">{formatCompact(item.cache_read_tokens)}</td>
+                        <td className="billing-mono"><strong>{usd(item.cost_micro_usd)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>
