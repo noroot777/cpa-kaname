@@ -168,7 +168,23 @@ type ModelUsageStats struct {
 	CostMicroUSD     int64  `json:"cost_micro_usd"`
 }
 
+// WeeklySourceLedger holds weekly spend and usage attributed to a single origin
+// (runtime requests observed by this plugin, or a migrated legacy baseline).
+type WeeklySourceLedger struct {
+	UsedMicroUSD     int64                       `json:"used_micro_usd"`
+	Requests         int64                       `json:"requests"`
+	Failed           int64                       `json:"failed,omitempty"`
+	InputTokens      int64                       `json:"input_tokens"`
+	OutputTokens     int64                       `json:"output_tokens"`
+	CacheReadTokens  int64                       `json:"cache_read_tokens"`
+	CacheWriteTokens int64                       `json:"cache_write_tokens"`
+	ReasoningTokens  int64                       `json:"reasoning_tokens,omitempty"`
+	DailyMicroUSD    [7]int64                    `json:"daily_micro_usd,omitempty"`
+	ByModel          map[string]*ModelUsageStats `json:"by_model,omitempty"`
+}
+
 // WeeklyLedgerEntry holds current-week usage for one token (reset every Mon 00:00 Asia/Shanghai).
+// Top-level totals are always materialized from Runtime + LegacyBaseline via syncWeeklyTotals.
 type WeeklyLedgerEntry struct {
 	WeekStart        int64                       `json:"week_start"`
 	UsedMicroUSD     int64                       `json:"used_micro_usd"`
@@ -181,6 +197,8 @@ type WeeklyLedgerEntry struct {
 	ReasoningTokens  int64                       `json:"reasoning_tokens,omitempty"`
 	DailyMicroUSD    [7]int64                    `json:"daily_micro_usd"`
 	ByModel          map[string]*ModelUsageStats `json:"by_model,omitempty"`
+	Runtime          *WeeklySourceLedger         `json:"runtime,omitempty"`
+	LegacyBaseline   *WeeklySourceLedger         `json:"legacy_baseline,omitempty"`
 }
 
 // TimeBucket aggregates requests and tokens for one 5-minute window for one key.

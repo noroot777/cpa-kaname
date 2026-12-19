@@ -77,32 +77,31 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 		entry = &WeeklyLedgerEntry{
 			WeekStart: weekStart,
 			ByModel:   make(map[string]*ModelUsageStats),
+			Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
 		}
 		s.weekly[tok.ID] = entry
 	}
-	if entry.ByModel == nil {
-		entry.ByModel = make(map[string]*ModelUsageStats)
-	}
+	rt := ensureWeeklyRuntime(entry)
 
 	if failed {
-		entry.Failed++
+		rt.Failed++
 	} else {
-		entry.Requests++
-		entry.UsedMicroUSD += costMicroUSD
-		entry.InputTokens += regIn
-		entry.OutputTokens += outTok
-		entry.CacheReadTokens += cacheRead
-		entry.CacheWriteTokens += cacheWrite
-		entry.ReasoningTokens += reasoning
+		rt.Requests++
+		rt.UsedMicroUSD += costMicroUSD
+		rt.InputTokens += regIn
+		rt.OutputTokens += outTok
+		rt.CacheReadTokens += cacheRead
+		rt.CacheWriteTokens += cacheWrite
+		rt.ReasoningTokens += reasoning
 		if dayIdx >= 0 && dayIdx < 7 {
-			entry.DailyMicroUSD[dayIdx] += costMicroUSD
+			rt.DailyMicroUSD[dayIdx] += costMicroUSD
 		}
 	}
 
-	ms := entry.ByModel[effectiveModel]
+	ms := rt.ByModel[effectiveModel]
 	if ms == nil {
 		ms = &ModelUsageStats{Model: effectiveModel}
-		entry.ByModel[effectiveModel] = ms
+		rt.ByModel[effectiveModel] = ms
 	}
 	if failed {
 		ms.Failed++
@@ -115,6 +114,7 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 		ms.ReasoningTokens += reasoning
 		ms.CostMicroUSD += costMicroUSD
 	}
+	syncWeeklyTotals(entry)
 
 	list := s.buckets[tok.ID]
 	firstValid := 0

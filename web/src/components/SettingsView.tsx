@@ -41,33 +41,51 @@ export default function SettingsView({ toast }: Props) {
   const [importing, setImporting] = useState(false);
   const [importRes, setImportRes] = useState<LegacyImportResult | null>(null);
   const mountedRef = useRef(true);
-  // Single monotonic generation shared across load/save/import for data publication ordering,
-  // paired with per-channel busy operation IDs so canceling stale data publication NEVER
-  // strands a busy flag (loading / saving / importing).
-  const stateSeqRef = useRef(0);
+  // Separate data-ordering sequences for settings vs. token list, paired with monotonic
+  // server revision tracking and per-channel busy op IDs so concurrent Save + Import never
+  // drop a committed settings.revision or strand a busy button.
+  const settingsSeqRef = useRef(0);
+  const tokensSeqRef = useRef(0);
+  const latestRevRef = useRef(0);
   const loadOpRef = useRef(0);
   const saveOpRef = useRef(0);
   const importOpRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+  const tokensAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      stateSeqRef.current += 1;
+      settingsSeqRef.current += 1;
+      tokensSeqRef.current += 1;
       loadOpRef.current += 1;
       saveOpRef.current += 1;
       importOpRef.current += 1;
       loadAbortRef.current?.abort();
+      tokensAbortRef.current?.abort();
     };
   }, []);
 
+  const refreshTokens = useCallback(async (startGen: number) => {
+    const tSeq = ++tokensSeqRef.current;
+    tokensAbortRef.current?.abort();
+    const ac = new AbortController();
+    tokensAbortRef.current = ac;
+    const snap = await dashboardApi.listTokens(ac.signal);
+    if (!mountedRef.current || ac.signal.aborted || tSeq !== tokensSeqRef.current || getSessionGeneration() !== startGen) {
+      return;
+    }
+    setTokens(snap.data);
+  }, []);
+
   const load = useCallback(async () => {
-    stateSeqRef.current += 1;
-    const seq = stateSeqRef.current;
+    const sSeq = ++settingsSeqRef.current;
+    const tSeq = ++tokensSeqRef.current;
     const loadOp = ++loadOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
+    tokensAbortRef.current?.abort();
     const ac = new AbortController();
     loadAbortRef.current = ac;
 
@@ -77,16 +95,21 @@ export default function SettingsView({ toast }: Props) {
         dashboardApi.settings(ac.signal),
         dashboardApi.listTokens(ac.signal),
       ]);
-      if (!mountedRef.current || ac.signal.aborted || seq !== stateSeqRef.current || getSessionGeneration() !== startGen) return;
-      setSettings(cfg);
-      setBaseStr(String(cfg.base_micro_usd / 1_000_000));
-      setDefaultGroup(cfg.default_credential_group || "");
-      setGlobalWRR(cfg.global_weighted_round_robin);
-      setModels(JSON.parse(JSON.stringify(cfg.models || [])) as ModelPrice[]);
-      setTokens(snap.data);
-      setError("");
+      if (!mountedRef.current || ac.signal.aborted || getSessionGeneration() !== startGen) return;
+      if (sSeq === settingsSeqRef.current && cfg.revision >= latestRevRef.current) {
+        latestRevRef.current = cfg.revision;
+        setSettings(cfg);
+        setBaseStr(String(cfg.base_micro_usd / 1_000_000));
+        setDefaultGroup(cfg.default_credential_group || "");
+        setGlobalWRR(cfg.global_weighted_round_robin);
+        setModels(JSON.parse(JSON.stringify(cfg.models || [])) as ModelPrice[]);
+        setError("");
+      }
+      if (tSeq === tokensSeqRef.current) {
+        setTokens(snap.data);
+      }
     } catch (e) {
-      if (!mountedRef.current || ac.signal.aborted || seq !== stateSeqRef.current || getSessionGeneration() !== startGen) return;
+      if (!mountedRef.current || ac.signal.aborted || sSeq !== settingsSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("settings.loadFailed"));
     } finally {
       if (mountedRef.current && loadOpRef.current === loadOp) {
@@ -111,18 +134,11 @@ export default function SettingsView({ toast }: Props) {
   async function saveQuotaAndSchedule(e: React.FormEvent) {
     e.preventDefault();
     if (!settings || saving || !baseMicroUsd) return;
-    stateSeqRef.current += 1;
-    const seq = stateSeqRef.current;
+    const sSeq = ++settingsSeqRef.current;
     const saveOp = ++saveOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
-    const ac = new AbortController();
-    loadAbortRef.current = ac;
-    const isCurrent = () =>
-      mountedRef.current &&
-      !ac.signal.aborted &&
-      seq === stateSeqRef.current &&
-      getSessionGeneration() === startGen;
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
 
     setSaving(true);
     setError("");
@@ -136,18 +152,20 @@ export default function SettingsView({ toast }: Props) {
         },
         settings.revision,
       );
-      if (!isCurrent()) return;
-      setSettings(saved);
-      setBaseStr(String(saved.base_micro_usd / 1_000_000));
-      setDefaultGroup(saved.default_credential_group || "");
-      setGlobalWRR(saved.global_weighted_round_robin);
-      const snap = await dashboardApi.listTokens(ac.signal);
-      if (!isCurrent()) return;
-      setTokens(snap.data);
-      toast(t("settings.toastQuotaSaved"));
+      if (!isSameSession()) return;
+      if (sSeq === settingsSeqRef.current || saved.revision > latestRevRef.current) {
+        latestRevRef.current = Math.max(latestRevRef.current, saved.revision);
+        setSettings(saved);
+        setBaseStr(String(saved.base_micro_usd / 1_000_000));
+        setDefaultGroup(saved.default_credential_group || "");
+        setGlobalWRR(saved.global_weighted_round_robin);
+      }
+      await refreshTokens(startGen);
+      if (isSameSession()) toast(t("settings.toastQuotaSaved"));
     } catch (err) {
-      if (!isCurrent()) return;
-      setError(err instanceof Error ? err.message : t("common.saveFailed"));
+      if (isSameSession() && sSeq === settingsSeqRef.current) {
+        setError(err instanceof Error ? err.message : t("common.saveFailed"));
+      }
     } finally {
       if (mountedRef.current && saveOpRef.current === saveOp) {
         setSaving(false);
@@ -158,15 +176,11 @@ export default function SettingsView({ toast }: Props) {
   async function savePrices(e: React.FormEvent) {
     e.preventDefault();
     if (!settings || saving) return;
-    stateSeqRef.current += 1;
-    const seq = stateSeqRef.current;
+    const sSeq = ++settingsSeqRef.current;
     const saveOp = ++saveOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
-    const isCurrent = () =>
-      mountedRef.current &&
-      seq === stateSeqRef.current &&
-      getSessionGeneration() === startGen;
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
 
     setSaving(true);
     setError("");
@@ -178,13 +192,17 @@ export default function SettingsView({ toast }: Props) {
         },
         settings.revision,
       );
-      if (!isCurrent()) return;
-      setSettings(saved);
-      setModels(JSON.parse(JSON.stringify(saved.models || [])) as ModelPrice[]);
+      if (!isSameSession()) return;
+      if (sSeq === settingsSeqRef.current || saved.revision > latestRevRef.current) {
+        latestRevRef.current = Math.max(latestRevRef.current, saved.revision);
+        setSettings(saved);
+        setModels(JSON.parse(JSON.stringify(saved.models || [])) as ModelPrice[]);
+      }
       toast(t("settings.toastPricesSaved"));
     } catch (err) {
-      if (!isCurrent()) return;
-      setError(err instanceof Error ? err.message : t("settings.savePricesFailed"));
+      if (isSameSession() && sSeq === settingsSeqRef.current) {
+        setError(err instanceof Error ? err.message : t("settings.savePricesFailed"));
+      }
     } finally {
       if (mountedRef.current && saveOpRef.current === saveOp) {
         setSaving(false);
@@ -195,18 +213,9 @@ export default function SettingsView({ toast }: Props) {
   async function runImport(e: React.FormEvent) {
     e.preventDefault();
     if (importing) return;
-    stateSeqRef.current += 1;
-    const seq = stateSeqRef.current;
     const importOp = ++importOpRef.current;
     const startGen = getSessionGeneration();
-    loadAbortRef.current?.abort();
-    const ac = new AbortController();
-    loadAbortRef.current = ac;
-    const isCurrent = () =>
-      mountedRef.current &&
-      !ac.signal.aborted &&
-      seq === stateSeqRef.current &&
-      getSessionGeneration() === startGen;
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
 
     setImporting(true);
     setError("");
@@ -218,19 +227,21 @@ export default function SettingsView({ toast }: Props) {
         overwrite_existing: overwriteExisting,
         force_import_unverified_usage: forceUnverifiedUsage,
       });
-      if (!isCurrent()) return;
-      setImportRes(res);
-      const snap = await dashboardApi.listTokens(ac.signal);
-      if (!isCurrent()) return;
-      setTokens(snap.data);
+      if (!isSameSession()) return;
+      if (importOpRef.current === importOp) {
+        setImportRes(res);
+      }
+      await refreshTokens(startGen);
+      if (!isSameSession()) return;
       if ((res.skipped_usage ?? 0) > 0) {
         toast(t("settings.toastImportedSkippedUsage", { count: res.imported_keys, skipped: res.skipped_usage ?? 0 }));
       } else {
         toast(t("settings.toastImported", { count: res.imported_keys }));
       }
     } catch (err) {
-      if (!isCurrent()) return;
-      setError(err instanceof Error ? err.message : t("settings.migrateFailed"));
+      if (isSameSession() && importOpRef.current === importOp) {
+        setError(err instanceof Error ? err.message : t("settings.migrateFailed"));
+      }
     } finally {
       if (mountedRef.current && importOpRef.current === importOp) {
         setImporting(false);

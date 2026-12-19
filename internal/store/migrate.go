@@ -71,13 +71,13 @@ type LegacyImportOptions struct {
 
 // LegacyImportResult summarizes the migration outcome.
 type LegacyImportResult struct {
-	ImportedKeys     int      `json:"imported_keys"`
-	SkippedKeys      int      `json:"skipped_keys"`
-	ImportedAliases  int      `json:"imported_aliases"`
-	ImportedUsage    int      `json:"imported_usage,omitempty"`
-	SkippedUsage     int      `json:"skipped_usage,omitempty"`
-	DetectedGroup    string   `json:"detected_group,omitempty"`
-	Notes            []string `json:"notes,omitempty"`
+	ImportedKeys    int      `json:"imported_keys"`
+	SkippedKeys     int      `json:"skipped_keys"`
+	ImportedAliases int      `json:"imported_aliases"`
+	ImportedUsage   int      `json:"imported_usage,omitempty"`
+	SkippedUsage    int      `json:"skipped_usage,omitempty"`
+	DetectedGroup   string   `json:"detected_group,omitempty"`
+	Notes           []string `json:"notes,omitempty"`
 }
 
 func legacyWindowHasSpend(win LegacyUsageWindow) bool {
@@ -96,7 +96,9 @@ func legacyWindowMatchesCurrentWeek(win LegacyUsageWindow, weekStart, resetsAt i
 }
 
 // ImportLegacyPolicyState transactionally imports keys (preserving sha256 key hashes!),
-// verified current-week usage statistics, and optional alias mappings from cpa-key-policy-state.json.
+// source-attributed current-week legacy baselines, and optional alias mappings from cpa-key-policy-state.json.
+// Runtime spend recorded by cpa-kaname lives in WeeklyLedgerEntry.Runtime and is NEVER overwritten;
+// total weekly spend and per-model breakdowns are always derived as Runtime + LegacyBaseline.
 func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportResult, error) {
 	var raw []byte
 	var err error
@@ -134,6 +136,7 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 	}
 
 	var result LegacyImportResult
+	var conflictUsageCount int
 	err = s.commitMutation(func() (PersistedState, func(), error) {
 		now := s.now()
 		weekStart, resetsAt := WeekBounds(now)
@@ -155,8 +158,8 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		stagedSeqID := s.nextSeqID
 		res := LegacyImportResult{DetectedGroup: detectedGroup}
 		importedRecs := make([]TokenRecord, 0, len(legacy.Keys))
-		importedWeekly := make(map[string]*WeeklyLedgerEntry)
-		baseWeeklyBeforeImport := make(map[string]*WeeklyLedgerEntry)
+		importedLegacyBaselines := make(map[string]*WeeklySourceLedger)
+		conflicts := 0
 
 		for _, lk := range legacy.Keys {
 			id := strings.TrimSpace(lk.ID)
@@ -171,7 +174,6 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				continue
 			}
 			if existingByHash, ok := stagedByHash[hash]; ok && existingByHash.ID != id {
-				// Enforce hash uniqueness across all token IDs even when OverwriteExisting is true.
 				res.SkippedKeys++
 				continue
 			}
@@ -205,10 +207,17 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 
 			seqID := stagedSeqID
 			revision := 1
+			plainKey := ""
+			keyPreview := lk.KeyPreview
 			if existsID {
 				seqID = prev.SeqID
 				revision = prev.Revision + 1
 				delete(stagedByHash, prev.KeyHash)
+				// Preserve already-known plaintext in the persisted snapshot when hash is unchanged.
+				if prev.KeyHash == hash && prev.PlainKey != "" {
+					plainKey = prev.PlainKey
+					keyPreview = prev.KeyPreview
+				}
 			} else {
 				stagedSeqID++
 			}
@@ -220,8 +229,8 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				Status:              status,
 				Revision:            revision,
 				KeyHash:             hash,
-				PlainKey:            "",
-				KeyPreview:          lk.KeyPreview,
+				PlainKey:            plainKey,
+				KeyPreview:          keyPreview,
 				MultiplierUnits:     mult,
 				RPM:                 lk.RPM,
 				CredentialGroup:     detectedGroup,
@@ -237,37 +246,34 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 
 			if lu := legacy.Usage[id]; lu != nil && legacyWindowHasSpend(lu.Weekly) {
 				if legacyWindowMatchesCurrentWeek(lu.Weekly, weekStart, resetsAt, opts.ForceImportUnverifiedUsage) {
-					entry := &WeeklyLedgerEntry{
-						WeekStart:       weekStart,
-						UsedMicroUSD:    USDToMicroUSD(lu.Weekly.TotalUSD),
-						Requests:        lu.Weekly.CallCount,
-						InputTokens:     lu.Weekly.InputTokens,
-						OutputTokens:    lu.Weekly.OutputTokens,
-						CacheReadTokens: lu.Weekly.CacheReadTokens,
-						ByModel:         make(map[string]*ModelUsageStats),
-					}
-					for mName, mw := range lu.ByAlias {
-						if !legacyWindowMatchesCurrentWeek(mw.Weekly, weekStart, resetsAt, opts.ForceImportUnverifiedUsage) {
-							continue
+					incomingBaseline := buildLegacyWeeklySource(lu, weekStart, resetsAt, opts.ForceImportUnverifiedUsage)
+					curEntry := stagedWeekly[recCopy.ID]
+					if curEntry == nil || curEntry.WeekStart != weekStart {
+						curEntry = &WeeklyLedgerEntry{
+							WeekStart: weekStart,
+							ByModel:   make(map[string]*ModelUsageStats),
+							Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
 						}
-						entry.ByModel[mName] = &ModelUsageStats{
-							Model:           mName,
-							Requests:        mw.Weekly.CallCount,
-							InputTokens:     mw.Weekly.InputTokens,
-							OutputTokens:    mw.Weekly.OutputTokens,
-							CacheReadTokens: mw.Weekly.CacheReadTokens,
-							CostMicroUSD:    USDToMicroUSD(mw.Weekly.TotalUSD),
-						}
+					} else {
+						curEntry = cloneWeeklyEntry(curEntry)
+						ensureWeeklyRuntime(curEntry)
 					}
-					if prevW := s.weekly[recCopy.ID]; prevW != nil {
-						baseWeeklyBeforeImport[recCopy.ID] = cloneWeeklyEntry(prevW)
+
+					nextBaseline, action := reconcileLegacyBaseline(curEntry.LegacyBaseline, incomingBaseline)
+					switch action {
+					case legacyBaselineApplied:
+						curEntry.LegacyBaseline = nextBaseline
+						syncWeeklyTotals(curEntry)
+						stagedWeekly[recCopy.ID] = curEntry
+						importedLegacyBaselines[recCopy.ID] = cloneWeeklySource(nextBaseline)
+						res.ImportedUsage++
+					case legacyBaselineUnchanged:
+						// Already up-to-date (repeat import or older backup from the same legacy source).
+						res.ImportedUsage++
+					case legacyBaselineConflict:
+						conflicts++
+						res.SkippedUsage++
 					}
-					// Monotonic merge with existing current-week ledger: importing an earlier
-					// backup from the same week must NEVER reduce already-recorded spend or refund quota.
-					mergedStaged := mergeMonotonicWeekly(baseWeeklyBeforeImport[recCopy.ID], entry)
-					stagedWeekly[recCopy.ID] = mergedStaged
-					importedWeekly[recCopy.ID] = cloneWeeklyEntry(mergedStaged)
-					res.ImportedUsage++
 				} else {
 					res.SkippedUsage++
 				}
@@ -324,8 +330,6 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 			now.UTC(),
 		)
 		apply := func() {
-			// Merge ONLY imported deltas onto live state so concurrent RecordUsage and
-			// backfillPlainKey events arriving during disk write are never overwritten.
 			for _, rec := range importedRecs {
 				finalRec := cloneToken(rec)
 				if live, exists := s.tokens[finalRec.ID]; exists && live != nil {
@@ -340,21 +344,28 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				s.tokensByHash[finalRec.KeyHash] = &finalRec
 			}
 			nowWeekStart, _ := WeekBounds(s.now())
-			for id, imp := range importedWeekly {
-				// Never publish a pre-rollover week entry if the weekly boundary advanced during disk write.
-				if nowWeekStart > imp.WeekStart {
+			for id, baseline := range importedLegacyBaselines {
+				// Never publish a pre-rollover baseline if the weekly boundary advanced during disk write.
+				if nowWeekStart > weekStart {
 					continue
 				}
 				live := s.weekly[id]
-				if live != nil && live.WeekStart > imp.WeekStart {
+				if live != nil && live.WeekStart > weekStart {
 					continue
 				}
-				merged := cloneWeeklyEntry(imp)
-				if live != nil && live.WeekStart == merged.WeekStart {
-					mergeConcurrentWeeklyDelta(merged, baseWeeklyBeforeImport[id], live)
-					merged = mergeMonotonicWeekly(live, merged)
+				if live == nil || live.WeekStart != weekStart {
+					live = &WeeklyLedgerEntry{
+						WeekStart: weekStart,
+						ByModel:   make(map[string]*ModelUsageStats),
+						Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
+					}
+					s.weekly[id] = live
 				}
-				s.weekly[id] = merged
+				ensureWeeklyRuntime(live)
+				// Update ONLY LegacyBaseline; live.Runtime (including any concurrent RecordUsage)
+				// is untouched, and syncWeeklyTotals recomputes consistent Total = Runtime + LegacyBaseline.
+				live.LegacyBaseline = cloneWeeklySource(baseline)
+				syncWeeklyTotals(live)
 			}
 			if res.ImportedAliases > 0 {
 				s.settings.Aliases = cloneSettings(stagedSettings).Aliases
@@ -363,6 +374,7 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 			if stagedSeqID > s.nextSeqID {
 				s.nextSeqID = stagedSeqID
 			}
+			conflictUsageCount = conflicts
 			result = res
 		}
 		return snapshot, apply, nil
@@ -374,132 +386,11 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		result.Notes = append(result.Notes, "Original key hashes preserved so existing cpa_... keys keep authenticating; plaintext backfills on next request or via key rotation.")
 	}
 	if result.SkippedUsage > 0 {
-		result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedUsage))
+		if conflictUsageCount > 0 {
+			result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) due to prior/unverified week windows or conflicting legacy baselines.", result.SkippedUsage))
+		} else {
+			result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedUsage))
+		}
 	}
 	return result, nil
-}
-
-// mergeMonotonicWeekly merges an imported current-week ledger into an existing
-// same-week ledger without ever reducing spend, requests, tokens, daily totals, or per-model stats.
-func mergeMonotonicWeekly(existing, incoming *WeeklyLedgerEntry) *WeeklyLedgerEntry {
-	if incoming == nil {
-		return cloneWeeklyEntry(existing)
-	}
-	if existing == nil || existing.WeekStart != incoming.WeekStart {
-		return cloneWeeklyEntry(incoming)
-	}
-	maxI64 := func(a, b int64) int64 {
-		if b > a {
-			return b
-		}
-		return a
-	}
-	out := cloneWeeklyEntry(existing)
-	out.UsedMicroUSD = maxI64(out.UsedMicroUSD, incoming.UsedMicroUSD)
-	out.Requests = maxI64(out.Requests, incoming.Requests)
-	out.Failed = maxI64(out.Failed, incoming.Failed)
-	out.InputTokens = maxI64(out.InputTokens, incoming.InputTokens)
-	out.OutputTokens = maxI64(out.OutputTokens, incoming.OutputTokens)
-	out.CacheReadTokens = maxI64(out.CacheReadTokens, incoming.CacheReadTokens)
-	out.CacheWriteTokens = maxI64(out.CacheWriteTokens, incoming.CacheWriteTokens)
-	out.ReasoningTokens = maxI64(out.ReasoningTokens, incoming.ReasoningTokens)
-	for i := 0; i < 7; i++ {
-		out.DailyMicroUSD[i] = maxI64(out.DailyMicroUSD[i], incoming.DailyMicroUSD[i])
-	}
-	if out.ByModel == nil {
-		out.ByModel = make(map[string]*ModelUsageStats)
-	}
-	for mName, ims := range incoming.ByModel {
-		if ims == nil {
-			continue
-		}
-		cur := out.ByModel[mName]
-		if cur == nil {
-			cp := *ims
-			out.ByModel[mName] = &cp
-			continue
-		}
-		cur.Requests = maxI64(cur.Requests, ims.Requests)
-		cur.Failed = maxI64(cur.Failed, ims.Failed)
-		cur.InputTokens = maxI64(cur.InputTokens, ims.InputTokens)
-		cur.OutputTokens = maxI64(cur.OutputTokens, ims.OutputTokens)
-		cur.CacheReadTokens = maxI64(cur.CacheReadTokens, ims.CacheReadTokens)
-		cur.CacheWriteTokens = maxI64(cur.CacheWriteTokens, ims.CacheWriteTokens)
-		cur.ReasoningTokens = maxI64(cur.ReasoningTokens, ims.ReasoningTokens)
-		cur.CostMicroUSD = maxI64(cur.CostMicroUSD, ims.CostMicroUSD)
-	}
-	return out
-}
-
-// mergeConcurrentWeeklyDelta adds any runtime usage recorded between stage and apply
-// (delta = live - base) onto the imported weekly entry so concurrent RecordUsage is never lost.
-func mergeConcurrentWeeklyDelta(dst, base, live *WeeklyLedgerEntry) {
-	if dst == nil || live == nil {
-		return
-	}
-	sub := func(cur, prev int64) int64 {
-		if cur > prev {
-			return cur - prev
-		}
-		return 0
-	}
-	var baseUsed, baseReq, baseFail, baseIn, baseOut, baseCR, baseCW, baseReas int64
-	var baseDaily [7]int64
-	if base != nil && base.WeekStart == live.WeekStart {
-		baseUsed = base.UsedMicroUSD
-		baseReq = base.Requests
-		baseFail = base.Failed
-		baseIn = base.InputTokens
-		baseOut = base.OutputTokens
-		baseCR = base.CacheReadTokens
-		baseCW = base.CacheWriteTokens
-		baseReas = base.ReasoningTokens
-		baseDaily = base.DailyMicroUSD
-	}
-	dst.UsedMicroUSD += sub(live.UsedMicroUSD, baseUsed)
-	dst.Requests += sub(live.Requests, baseReq)
-	dst.Failed += sub(live.Failed, baseFail)
-	dst.InputTokens += sub(live.InputTokens, baseIn)
-	dst.OutputTokens += sub(live.OutputTokens, baseOut)
-	dst.CacheReadTokens += sub(live.CacheReadTokens, baseCR)
-	dst.CacheWriteTokens += sub(live.CacheWriteTokens, baseCW)
-	dst.ReasoningTokens += sub(live.ReasoningTokens, baseReas)
-	for i := 0; i < 7; i++ {
-		dst.DailyMicroUSD[i] += sub(live.DailyMicroUSD[i], baseDaily[i])
-	}
-	if dst.ByModel == nil {
-		dst.ByModel = make(map[string]*ModelUsageStats)
-	}
-	for mName, lms := range live.ByModel {
-		if lms == nil {
-			continue
-		}
-		var bms *ModelUsageStats
-		if base != nil && base.WeekStart == live.WeekStart {
-			bms = base.ByModel[mName]
-		}
-		var bReq, bFail, bIn, bOut, bCR, bCW, bReas, bCost int64
-		if bms != nil {
-			bReq, bFail, bIn, bOut, bCR, bCW, bReas, bCost = bms.Requests, bms.Failed, bms.InputTokens, bms.OutputTokens, bms.CacheReadTokens, bms.CacheWriteTokens, bms.ReasoningTokens, bms.CostMicroUSD
-		}
-		dReq := sub(lms.Requests, bReq)
-		dFail := sub(lms.Failed, bFail)
-		dCost := sub(lms.CostMicroUSD, bCost)
-		if dReq == 0 && dFail == 0 && dCost == 0 {
-			continue
-		}
-		target := dst.ByModel[mName]
-		if target == nil {
-			target = &ModelUsageStats{Model: mName}
-			dst.ByModel[mName] = target
-		}
-		target.Requests += dReq
-		target.Failed += dFail
-		target.InputTokens += sub(lms.InputTokens, bIn)
-		target.OutputTokens += sub(lms.OutputTokens, bOut)
-		target.CacheReadTokens += sub(lms.CacheReadTokens, bCR)
-		target.CacheWriteTokens += sub(lms.CacheWriteTokens, bCW)
-		target.ReasoningTokens += sub(lms.ReasoningTokens, bReas)
-		target.CostMicroUSD += dCost
-	}
 }

@@ -634,6 +634,8 @@ func cloneWeeklyEntry(in *WeeklyLedgerEntry) *WeeklyLedgerEntry {
 			}
 		}
 	}
+	cp.Runtime = cloneWeeklySource(in.Runtime)
+	cp.LegacyBaseline = cloneWeeklySource(in.LegacyBaseline)
 	return &cp
 }
 

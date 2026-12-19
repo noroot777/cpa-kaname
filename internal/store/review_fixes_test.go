@@ -324,7 +324,7 @@ func TestEmptyImportPreservesUsageAndReverseAliasSemanticsAndPruning(t *testing.
 	}
 }
 
-func TestOverwriteImportNeverReducesCurrentWeekSpend(t *testing.T) {
+func TestOverwriteImportSourceSeparatedLedgerAndRestartCopyability(t *testing.T) {
 	loc, _ := time.LoadLocation("Asia/Shanghai")
 	now := time.Date(2026, 12, 16, 14, 0, 0, 0, loc)
 	st, _ := newTestStore(t, now)
@@ -335,40 +335,125 @@ func TestOverwriteImportNeverReducesCurrentWeekSpend(t *testing.T) {
 	}
 	hash, _ := HashKey(plain)
 
-	// Record $10.00 spend (1M output @ $10/1M) on gpt-5.4.
+	// 1. Runtime spend in cpa-kaname: GPT $10.00 (1 req, 1M output @ $10/1M).
 	if ok := st.RecordUsage("alice", "", "gpt-5.4", false, UsageDetail{OutputTokens: 1_000_000}); !ok {
 		t.Fatalf("RecordUsage failed")
 	}
 
-	// Overwrite-import an earlier current-week backup with only $2.00 spend -> MUST NOT drop below $10.00!
-	smallerBackup := `{
+	// 2. Import current-week legacy backup with Claude $14.00 (2 reqs) -> total MUST be $10 + $14 = $24 (3 reqs)!
+	claudeBackup14 := `{
 		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
-		"usage": {"alice": {"weekly": {"total_usd": 2.0, "call_count": 3, "window_start": "2026-12-14T08:00:00+08:00"}}}
+		"usage": {
+			"alice": {
+				"weekly": {"total_usd": 14.0, "call_count": 2, "window_start": "2026-12-14T08:00:00+08:00"},
+				"by_alias": {
+					"claude-sonnet": {"weekly": {"total_usd": 14.0, "call_count": 2, "window_start": "2026-12-14T08:00:00+08:00"}}
+				}
+			}
+		}
 	}`
-	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: smallerBackup, OverwriteExisting: true}); err != nil {
-		t.Fatalf("overwrite smaller backup: %v", err)
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: claudeBackup14, OverwriteExisting: true}); err != nil {
+		t.Fatalf("import claude backup: %v", err)
 	}
 	d1, _ := st.TokenDetail("alice")
-	if d1.Quota.UsedMicroUSD != 10_000_000 {
-		t.Fatalf("earlier backup refunded quota: got %d, want 10000000", d1.Quota.UsedMicroUSD)
+	if d1.Quota.UsedMicroUSD != 24_000_000 || d1.Quota.WeeklyRequests != 3 {
+		t.Fatalf("expected Used=24000000 Reqs=3, got Used=%d Reqs=%d", d1.Quota.UsedMicroUSD, d1.Quota.WeeklyRequests)
 	}
-	if len(d1.ModelCosts) == 0 || d1.ModelCosts[0].Model != "gpt-5.4" {
-		t.Fatalf("existing per-model costs lost on overwrite import: %+v", d1.ModelCosts)
+	if d1.Quota.RemainingMicroUSD == nil || *d1.Quota.RemainingMicroUSD != 26_000_000 {
+		t.Fatalf("expected Remaining=26000000, got %v", d1.Quota.RemainingMicroUSD)
+	}
+	var sumModels int64
+	for _, mc := range d1.ModelCosts {
+		sumModels += mc.CostMicroUSD
+	}
+	if sumModels != d1.Quota.UsedMicroUSD || len(d1.ModelCosts) != 2 {
+		t.Fatalf("total/model mismatch: Used=%d sum(ModelCosts)=%d models=%+v", d1.Quota.UsedMicroUSD, sumModels, d1.ModelCosts)
 	}
 
-	// Overwrite-import a higher current-week backup ($14.00) -> advances monotonically to $14.00 and is idempotent on repeat.
-	largerBackup := `{
-		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
-		"usage": {"alice": {"weekly": {"total_usd": 14.0, "call_count": 20, "window_start": "2026-12-14T08:00:00+08:00"}}}
-	}`
-	for i := 0; i < 2; i++ {
-		if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: largerBackup, OverwriteExisting: true}); err != nil {
-			t.Fatalf("overwrite larger backup pass %d: %v", i, err)
-		}
+	// 3. Repeat import of the SAME $14 backup is idempotent (still $24, 3 reqs).
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: claudeBackup14, OverwriteExisting: true}); err != nil {
+		t.Fatalf("repeat import: %v", err)
 	}
-	d2, _ := st.TokenDetail("alice")
-	if d2.Quota.UsedMicroUSD != 14_000_000 {
-		t.Fatalf("expected idempotent monotonic spend 14000000, got %d", d2.Quota.UsedMicroUSD)
+	dRepeat, _ := st.TokenDetail("alice")
+	if dRepeat.Quota.UsedMicroUSD != 24_000_000 || dRepeat.Quota.WeeklyRequests != 3 {
+		t.Fatalf("repeat import double-counted: Used=%d Reqs=%d", dRepeat.Quota.UsedMicroUSD, dRepeat.Quota.WeeklyRequests)
+	}
+
+	// 4. Older legacy backup ($2) MUST NOT regress legacy baseline ($14) -> total stays $24!
+	olderBackup2 := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
+		"usage": {
+			"alice": {
+				"weekly": {"total_usd": 2.0, "call_count": 1, "window_start": "2026-12-14T08:00:00+08:00"},
+				"by_alias": {
+					"claude-sonnet": {"weekly": {"total_usd": 2.0, "call_count": 1, "window_start": "2026-12-14T08:00:00+08:00"}}
+				}
+			}
+		}
+	}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: olderBackup2, OverwriteExisting: true}); err != nil {
+		t.Fatalf("older backup import: %v", err)
+	}
+	dOlder, _ := st.TokenDetail("alice")
+	if dOlder.Quota.UsedMicroUSD != 24_000_000 {
+		t.Fatalf("older legacy backup regressed spend: got %d, want 24000000", dOlder.Quota.UsedMicroUSD)
+	}
+
+	// 5. Newer cumulative legacy backup ($18 Claude / 3 reqs) advances total to $10 + $18 = $28 (4 reqs).
+	newerBackup18 := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
+		"usage": {
+			"alice": {
+				"weekly": {"total_usd": 18.0, "call_count": 3, "window_start": "2026-12-14T08:00:00+08:00"},
+				"by_alias": {
+					"claude-sonnet": {"weekly": {"total_usd": 18.0, "call_count": 3, "window_start": "2026-12-14T08:00:00+08:00"}}
+				}
+			}
+		}
+	}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: newerBackup18, OverwriteExisting: true}); err != nil {
+		t.Fatalf("newer backup import: %v", err)
+	}
+	dNewer, _ := st.TokenDetail("alice")
+	if dNewer.Quota.UsedMicroUSD != 28_000_000 || dNewer.Quota.WeeklyRequests != 4 {
+		t.Fatalf("expected Used=28000000 Reqs=4, got Used=%d Reqs=%d", dNewer.Quota.UsedMicroUSD, dNewer.Quota.WeeklyRequests)
+	}
+
+	// 6. Conflicting legacy snapshot (Gemini $12 only, missing Claude $18) is skipped cleanly without corrupting totals.
+	conflictingBackup := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
+		"usage": {
+			"alice": {
+				"weekly": {"total_usd": 12.0, "call_count": 2, "window_start": "2026-12-14T08:00:00+08:00"},
+				"by_alias": {
+					"gemini-pro": {"weekly": {"total_usd": 12.0, "call_count": 2, "window_start": "2026-12-14T08:00:00+08:00"}}
+				}
+			}
+		}
+	}`
+	conflictRes, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: conflictingBackup, OverwriteExisting: true})
+	if err != nil {
+		t.Fatalf("conflicting backup import: %v", err)
+	}
+	if conflictRes.SkippedUsage != 1 {
+		t.Fatalf("expected conflicting legacy baseline skipped, got %+v", conflictRes)
+	}
+
+	// 7. Persisted state reload preserves BOTH total/model consistency AND same-hash PlainKey copyability (N2).
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return now })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: st.statePath}); err != nil {
+		t.Fatalf("reload store: %v", err)
+	}
+	dReload, err := reloaded.TokenDetail("alice")
+	if err != nil {
+		t.Fatalf("reloaded TokenDetail: %v", err)
+	}
+	if !dReload.Quota.Copyable || dReload.Quota.PlainKey != plain {
+		t.Fatalf("reloaded token lost copyable PlainKey after overwrite import: copyable=%v", dReload.Quota.Copyable)
+	}
+	if dReload.Quota.UsedMicroUSD != 28_000_000 || dReload.Quota.WeeklyRequests != 4 {
+		t.Fatalf("reloaded totals drifted: Used=%d Reqs=%d", dReload.Quota.UsedMicroUSD, dReload.Quota.WeeklyRequests)
 	}
 }
 
