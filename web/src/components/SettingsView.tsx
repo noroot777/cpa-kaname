@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BillingSettings, LegacyImportResult, ModelPrice, QuotaView } from "../types";
 import { dashboardApi } from "../api/client";
 import { decimalUnits, multiple, quotaLimit, usd } from "../lib/format";
@@ -37,11 +37,23 @@ export default function SettingsView({ toast }: Props) {
   const [legacyJson, setLegacyJson] = useState("");
   const [importing, setImporting] = useState(false);
   const [importRes, setImportRes] = useState<LegacyImportResult | null>(null);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
+    loadSeqRef.current += 1;
+    const seq = loadSeqRef.current;
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
+
     setLoading(true);
     try {
-      const [cfg, snap] = await Promise.all([dashboardApi.settings(), dashboardApi.listTokens()]);
+      const [cfg, snap] = await Promise.all([
+        dashboardApi.settings(ac.signal),
+        dashboardApi.listTokens(ac.signal),
+      ]);
+      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
       setSettings(cfg);
       setBaseStr(String(cfg.base_micro_usd / 1_000_000));
       setDefaultGroup(cfg.default_credential_group || "");
@@ -50,14 +62,21 @@ export default function SettingsView({ toast }: Props) {
       setTokens(snap.data);
       setError("");
     } catch (e) {
+      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
       setError(e instanceof Error ? e.message : t("settings.loadFailed"));
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted && seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [t]);
 
   useEffect(() => {
     void load();
+    return () => {
+      loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+    };
   }, [load]);
 
   const baseMicroUsd = useMemo(() => {

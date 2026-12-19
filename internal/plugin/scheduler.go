@@ -64,6 +64,18 @@ func (a *App) pickSmoothWeighted(req SchedulerPickRequest, group string, priorit
 	return picked
 }
 
+func pickHighestWeight(candidates []SchedulerAuthCandidate) SchedulerAuthCandidate {
+	best := candidates[0]
+	bestW := candidateWeight(best)
+	for _, c := range candidates[1:] {
+		if w := candidateWeight(c); w > bestW {
+			best = c
+			bestW = w
+		}
+	}
+	return best
+}
+
 func candidateUsable(status string) bool {
 	s := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(status)))
 	switch s {
@@ -156,25 +168,79 @@ func candidateGroup(c SchedulerAuthCandidate) string {
 	return "supported"
 }
 
-// candidateIdentifiers collects all lowercase identifiers (ID, email, label, name)
+// candidateIdentifiers collects normalized exact identifiers (ID, email, label, name, filename)
 // that can be matched against a token's allowed_accounts / blocked_accounts rules.
 func candidateIdentifiers(c SchedulerAuthCandidate) []string {
-	vals := []string{strings.ToLower(strings.TrimSpace(c.ID))}
+	seen := make(map[string]struct{}, 8)
+	vals := make([]string, 0, 8)
+	add := func(raw string) {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" {
+			return
+		}
+		if _, exists := seen[v]; exists {
+			return
+		}
+		seen[v] = struct{}{}
+		vals = append(vals, v)
+	}
+
+	add(c.ID)
 	if c.Attributes != nil {
 		for _, k := range []string{"email", "account", "name", "label", "filename"} {
-			if v := strings.ToLower(strings.TrimSpace(c.Attributes[k])); v != "" {
-				vals = append(vals, v)
-			}
+			add(c.Attributes[k])
 		}
 	}
 	if c.Metadata != nil {
 		for _, k := range []string{"email", "account", "name", "label", "filename"} {
-			if s, ok := c.Metadata[k].(string); ok && strings.TrimSpace(s) != "" {
-				vals = append(vals, strings.ToLower(strings.TrimSpace(s)))
+			if s, ok := c.Metadata[k].(string); ok {
+				add(s)
+			}
+		}
+		if idToken, ok := c.Metadata["id_token"].(map[string]any); ok {
+			if s, ok := idToken["email"].(string); ok {
+				add(s)
+			}
+			if claims, ok := idToken["claims"].(map[string]any); ok {
+				if s, ok := claims["email"].(string); ok {
+					add(s)
+				}
 			}
 		}
 	}
 	return vals
+}
+
+// matchAccountPattern matches a normalized identifier against a rule pattern.
+// Rules without '*' require exact normalized identity equality; rules containing '*'
+// perform explicit wildcard matching so e.g. "alice@example.com" never matches "malice@example.com".
+func matchAccountPattern(id, pattern string) bool {
+	if !strings.Contains(pattern, "*") {
+		return id == pattern
+	}
+	parts := strings.Split(pattern, "*")
+	pos := 0
+	for i, part := range parts {
+		if part == "" {
+			continue
+		}
+		if i == 0 {
+			if !strings.HasPrefix(id, part) {
+				return false
+			}
+			pos = len(part)
+			continue
+		}
+		if i == len(parts)-1 && !strings.HasSuffix(pattern, "*") {
+			return len(id)-pos >= len(part) && strings.HasSuffix(id[pos:], part)
+		}
+		idx := strings.Index(id[pos:], part)
+		if idx < 0 {
+			return false
+		}
+		pos += idx + len(part)
+	}
+	return true
 }
 
 func candidateMatchesAnyAccount(c SchedulerAuthCandidate, patterns []string) bool {
@@ -188,10 +254,7 @@ func candidateMatchesAnyAccount(c SchedulerAuthCandidate, patterns []string) boo
 			continue
 		}
 		for _, id := range ids {
-			if id == "" {
-				continue
-			}
-			if id == p || strings.Contains(id, p) {
+			if matchAccountPattern(id, p) {
 				return true
 			}
 		}

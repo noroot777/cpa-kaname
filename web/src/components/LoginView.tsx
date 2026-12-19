@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { detectCpaBaseUrl, isEmbedded } from "../store/panelAuth";
-import { clearSession, setSession, verifySession } from "../store/session";
+import { setSession, verifyCredentials } from "../store/session";
 import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n } from "../i18n";
 
 export default function LoginView() {
@@ -16,11 +16,10 @@ export default function LoginView() {
     if (loading) return;
     setLoading(true);
     setError("");
-    setSession(baseUrl, secretKey, true);
     try {
-      await verifySession();
+      const verified = await verifyCredentials(baseUrl, secretKey);
+      setSession(verified.baseUrl, verified.secretKey, true);
     } catch (err) {
-      clearSession();
       setError(err instanceof Error ? err.message : t("login.verifyFailed"));
     } finally {
       setLoading(false);

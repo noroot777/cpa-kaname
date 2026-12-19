@@ -82,6 +82,7 @@ const en: Record<MessageKey, string> = {
   "error.sessionExpired": "Session expired, please sign in again",
   "error.managementKeyExpired": "Management key expired, please sign in again",
   "error.requestFailed": "Request failed ({{status}})",
+  "error.requestTimeout": "Request timed out, please check your connection and try again",
   "error.invalidTokenKey": "Invalid or unknown token key",
   "error.queryFailed": "Query failed ({{status}})",
   "error.decimalFormat": "Enter a non-negative number with up to {{digits}} decimal places",

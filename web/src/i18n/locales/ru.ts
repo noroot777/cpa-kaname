@@ -82,6 +82,7 @@ const ru: Record<MessageKey, string> = {
   "error.sessionExpired": "Сессия истекла, войдите снова",
   "error.managementKeyExpired": "Ключ управления недействителен, войдите снова",
   "error.requestFailed": "Ошибка запроса ({{status}})",
+  "error.requestTimeout": "Превышено время ожидания запроса, проверьте соединение",
   "error.invalidTokenKey": "Неверный или неизвестный ключ токена",
   "error.queryFailed": "Ошибка запроса ({{status}})",
   "error.decimalFormat": "Введите неотрицательное число (до {{digits}} знаков после запятой)",

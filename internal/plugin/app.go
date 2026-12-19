@@ -159,10 +159,50 @@ func (a *App) authenticate(raw []byte) ([]byte, error) {
 	})
 }
 
+func (a *App) resolveOwnedTokenScope(headers http.Header, metadata map[string]any) (tokenID, group string, allowedAccounts, blockedAccounts []string, owns bool) {
+	if metadata != nil {
+		if prov, _ := metadata["provider"].(string); prov == PluginID {
+			if keyID, _ := metadata["key_id"].(string); strings.TrimSpace(keyID) != "" {
+				return a.store.TokenScopeByID(keyID)
+			}
+		}
+	}
+	return a.store.TokenScopeByHeader(headers)
+}
+
+func (a *App) ownsRequest(headers http.Header, metadata map[string]any) bool {
+	if metadata != nil {
+		if prov, _ := metadata["provider"].(string); prov == PluginID {
+			if keyID, _ := metadata["key_id"].(string); strings.TrimSpace(keyID) != "" {
+				return a.store.OwnsTokenID(keyID)
+			}
+		}
+	}
+	return a.store.OwnsRequestKey(headers)
+}
+
 func (a *App) routeModel(raw []byte) ([]byte, error) {
 	var req ModelRouteRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
+	}
+	// Reuse the alias target already selected during authenticate when available
+	// so concurrent round-robin requests keep provider/model/group consistent.
+	if req.Metadata != nil {
+		if prov, _ := req.Metadata["provider"].(string); prov == PluginID {
+			keyID, _ := req.Metadata["key_id"].(string)
+			targetProv, _ := req.Metadata["target_provider"].(string)
+			targetModel, _ := req.Metadata["target_model"].(string)
+			if strings.TrimSpace(keyID) != "" && strings.TrimSpace(targetProv) != "" && strings.TrimSpace(targetModel) != "" && a.store.OwnsTokenID(keyID) {
+				return OKEnvelope(ModelRouteResponse{
+					Handled:     true,
+					TargetKind:  "provider",
+					Target:      resolveProviderKey(targetProv, req.AvailableProviders),
+					TargetModel: targetModel,
+					Reason:      PluginID + ":" + keyID,
+				})
+			}
+		}
 	}
 	target, tokID, ok := a.store.RouteModel(req.Headers, req.Query, req.RequestedModel)
 	if !ok {
@@ -197,7 +237,7 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	_, group, allowedAccounts, blockedAccounts, owns := a.store.TokenScopeByHeader(http.Header(req.Options.Headers))
+	_, group, allowedAccounts, blockedAccounts, owns := a.resolveOwnedTokenScope(http.Header(req.Options.Headers), req.Options.Metadata)
 	if !owns {
 		// Never interfere with CPA's native api-keys or other plugins.
 		return OKEnvelope(SchedulerPickResponse{Handled: false})
@@ -212,8 +252,13 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 			group = strings.ToLower(strings.TrimSpace(rawGroup))
 		}
 	}
-	if a.store.GlobalWeightedRoundRobin() && len(allowedAccounts) == 0 && len(blockedAccounts) == 0 && group == "" {
-		// Global weighted round-robin over all usable candidates.
+
+	globalWRR := a.store.GlobalWeightedRoundRobin()
+	hasScopeConstraint := group != "" || len(allowedAccounts) > 0 || len(blockedAccounts) > 0
+	if !globalWRR && !hasScopeConstraint {
+		// Global weighted round-robin is disabled and token has no scope restrictions:
+		// defer candidate selection to CPA's native scheduler.
+		return OKEnvelope(SchedulerPickResponse{Handled: false})
 	}
 
 	matched := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
@@ -256,7 +301,14 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		return ErrorEnvelope("auth_not_found", "cpa-kaname: matched credentials have non-positive weight", http.StatusServiceUnavailable), nil
 	}
 
-	picked := a.pickSmoothWeighted(req, group, maxPriority, weighted)
+	var picked SchedulerAuthCandidate
+	if globalWRR {
+		picked = a.pickSmoothWeighted(req, group, maxPriority, weighted)
+	} else {
+		// Scope-constrained token with global WRR disabled: select deterministically
+		// by highest weight within the highest-priority scoped pool.
+		picked = pickHighestWeight(weighted)
+	}
 	return OKEnvelope(SchedulerPickResponse{Handled: true, AuthID: picked.ID})
 }
 
@@ -268,7 +320,7 @@ func (a *App) interceptResponse(raw []byte) ([]byte, error) {
 	if req.Stream || len(req.Body) == 0 || req.RequestedModel == "" || strings.EqualFold(req.RequestedModel, req.Model) {
 		return OKEnvelope(ResponseInterceptResponse{})
 	}
-	if !a.store.OwnsRequestKey(req.RequestHeaders) {
+	if !a.ownsRequest(req.RequestHeaders, req.Metadata) {
 		return OKEnvelope(ResponseInterceptResponse{})
 	}
 	var payload map[string]any

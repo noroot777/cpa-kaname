@@ -8,14 +8,16 @@ export interface Session {
 
 const IS_MOCK = import.meta.env.VITE_MOCK === "1";
 const SESSION_CACHE_KEY = "cpa-kaname-session";
+const VERIFY_TIMEOUT_MS = 12_000;
 
 let current: Session | null = IS_MOCK
   ? { baseUrl: "http://mock.local", secretKey: "mock-secret" }
   : null;
+let sessionGeneration = 1;
 
 const listeners = new Set<() => void>();
 
-function normalizeBase(url: string): string {
+export function normalizeBaseUrl(url: string): string {
   let u = url.trim().replace(/\/+$/, "");
   if (!u) return detectCpaBaseUrl();
   if (!/^https?:\/\//i.test(u) && !u.startsWith("/")) {
@@ -43,7 +45,7 @@ function loadSessionCache(): Session | null {
     const parsed = JSON.parse(deobfuscateData(raw)) as Partial<Session>;
     if (typeof parsed.secretKey === "string" && parsed.secretKey.trim()) {
       return {
-        baseUrl: normalizeBase(typeof parsed.baseUrl === "string" ? parsed.baseUrl : ""),
+        baseUrl: normalizeBaseUrl(typeof parsed.baseUrl === "string" ? parsed.baseUrl : ""),
         secretKey: parsed.secretKey.trim(),
       };
     }
@@ -53,9 +55,14 @@ function loadSessionCache(): Session | null {
   return null;
 }
 
+export function getSessionGeneration(): number {
+  return sessionGeneration;
+}
+
 export function setSession(baseUrl: string, secretKey: string, persistCache = true): Session {
+  sessionGeneration++;
   current = {
-    baseUrl: normalizeBase(baseUrl),
+    baseUrl: normalizeBaseUrl(baseUrl),
     secretKey: secretKey.trim(),
   };
   if (persistCache && !IS_MOCK) saveSessionCache(current);
@@ -64,9 +71,16 @@ export function setSession(baseUrl: string, secretKey: string, persistCache = tr
 }
 
 export function clearSession(): void {
+  sessionGeneration++;
   current = null;
   if (!IS_MOCK) saveSessionCache(null);
   emit();
+}
+
+/** Clear session only if no newer session has been established since expectedGen. */
+export function clearSessionIfGeneration(expectedGen: number): void {
+  if (sessionGeneration !== expectedGen) return;
+  clearSession();
 }
 
 export function getSession(): Session | null {
@@ -86,22 +100,53 @@ function emit(): void {
   for (const fn of listeners) fn();
 }
 
+/**
+ * Verify candidate credentials BEFORE publishing them to live session state so
+ * LoginView stays mounted on error and displays the failure reason cleanly.
+ */
+export async function verifyCredentials(
+  baseUrl: string,
+  secretKey: string,
+  timeoutMs = VERIFY_TIMEOUT_MS,
+): Promise<Session> {
+  const candidate: Session = {
+    baseUrl: normalizeBaseUrl(baseUrl),
+    secretKey: secretKey.trim(),
+  };
+  if (IS_MOCK) return candidate;
+  if (!candidate.secretKey) throw new Error(translate("error.notLoggedIn"));
+
+  const ac = new AbortController();
+  const timer = globalThis.setTimeout(() => ac.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${candidate.baseUrl}/v0/management/plugins/cpa-kaname/status`, {
+      headers: { Authorization: `Bearer ${candidate.secretKey}` },
+      cache: "no-store",
+      signal: ac.signal,
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 401
+          ? translate("error.invalidManagementKey")
+          : translate("error.connectFailed", { status: res.status }),
+      );
+    }
+    return candidate;
+  } catch (err) {
+    if (ac.signal.aborted) {
+      throw new Error(translate("error.requestTimeout"));
+    }
+    throw err;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 export async function verifySession(): Promise<Session> {
   if (IS_MOCK && current) return current;
   const s = current;
   if (!s) throw new Error(translate("error.notLoggedIn"));
-  const res = await fetch(`${s.baseUrl}/v0/management/plugins/cpa-kaname/status`, {
-    headers: { Authorization: `Bearer ${s.secretKey}` },
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(
-      res.status === 401
-        ? translate("error.invalidManagementKey")
-        : translate("error.connectFailed", { status: res.status }),
-    );
-  }
-  return s;
+  return verifyCredentials(s.baseUrl, s.secretKey);
 }
 
 export async function bootstrapFromPanel(): Promise<boolean> {
@@ -110,24 +155,24 @@ export async function bootstrapFromPanel(): Promise<boolean> {
   // 1. Reuse CPA Management Center's saved management key (enc::v2:: or enc::v1::).
   const panelAuth = readPanelAuth();
   if (panelAuth) {
-    setSession(panelAuth.apiBase, panelAuth.managementKey, false);
     try {
-      await verifySession();
+      const verified = await verifyCredentials(panelAuth.apiBase, panelAuth.managementKey);
+      setSession(verified.baseUrl, verified.secretKey, false);
       return true;
     } catch {
-      clearSession();
+      // Fall through to sessionStorage cache or manual login.
     }
   }
 
   // 2. Fallback to tab-scoped sessionStorage cache (covers CPA sessions without "remember password").
   const cached = loadSessionCache();
   if (cached) {
-    setSession(cached.baseUrl, cached.secretKey, false);
     try {
-      await verifySession();
+      const verified = await verifyCredentials(cached.baseUrl, cached.secretKey);
+      setSession(verified.baseUrl, verified.secretKey, false);
       return true;
     } catch {
-      clearSession();
+      saveSessionCache(null);
     }
   }
 

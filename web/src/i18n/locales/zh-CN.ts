@@ -80,6 +80,7 @@ const zhCN = {
   "error.sessionExpired": "会话已失效，请重新登录",
   "error.managementKeyExpired": "管理密钥已失效，请重新登录",
   "error.requestFailed": "请求失败 ({{status}})",
+  "error.requestTimeout": "请求超时，请检查网络连接后重试",
   "error.invalidTokenKey": "令牌 Key 无效或不存在",
   "error.queryFailed": "查询失败 ({{status}})",
   "error.decimalFormat": "请输入非负数字，最多 {{digits}} 位小数",

@@ -82,6 +82,7 @@ const zhTW: Record<MessageKey, string> = {
   "error.sessionExpired": "工作階段已過期，請重新登入",
   "error.managementKeyExpired": "管理金鑰已過期，請重新登入",
   "error.requestFailed": "請求失敗 ({{status}})",
+  "error.requestTimeout": "請求逾時，請檢查網路連線後重試",
   "error.invalidTokenKey": "權杖 Key 無效或不存在",
   "error.queryFailed": "查詢失敗 ({{status}})",
   "error.decimalFormat": "請輸入非負數字，最多 {{digits}} 位小數",

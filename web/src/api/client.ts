@@ -9,51 +9,96 @@ import type {
   UsageReportResponse,
 } from "../types";
 import { detectCpaBaseUrl } from "../store/panelAuth";
-import { clearSession, getSession } from "../store/session";
+import { clearSessionIfGeneration, getSession, getSessionGeneration } from "../store/session";
 import { translate } from "../i18n";
 import { mockApi } from "./mock";
 
 const IS_MOCK = import.meta.env.VITE_MOCK === "1";
 const PLUGIN_BASE = "/v0/management/plugins/cpa-kaname";
+const DEFAULT_TIMEOUT_MS = 15_000;
+
+function createRequestSignal(external?: AbortSignal, timeoutMs = DEFAULT_TIMEOUT_MS): {
+  signal: AbortSignal;
+  timedOut: () => boolean;
+  cleanup: () => void;
+} {
+  const ac = new AbortController();
+  let isTimedOut = false;
+
+  const onExternalAbort = () => ac.abort();
+  if (external) {
+    if (external.aborted) {
+      ac.abort();
+    } else {
+      external.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+
+  const timer = globalThis.setTimeout(() => {
+    isTimedOut = true;
+    ac.abort();
+  }, timeoutMs);
+
+  return {
+    signal: ac.signal,
+    timedOut: () => isTimedOut,
+    cleanup: () => {
+      globalThis.clearTimeout(timer);
+      if (external) external.removeEventListener("abort", onExternalAbort);
+    },
+  };
+}
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const s = getSession();
   if (!s) throw new Error(translate("error.sessionExpired"));
-  const res = await fetch(`${s.baseUrl}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${s.secretKey}`,
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    cache: "no-store",
-    signal,
-  });
-  if (res.status === 401) {
-    clearSession();
-    throw new Error(translate("error.managementKeyExpired"));
-  }
-  const text = await res.text();
-  let parsed: Record<string, unknown> = {};
-  if (text) {
-    try {
-      parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-      // Non-JSON error body
+  const reqGen = getSessionGeneration();
+  const { signal: reqSignal, timedOut, cleanup } = createRequestSignal(signal);
+
+  try {
+    const res = await fetch(`${s.baseUrl}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${s.secretKey}`,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      cache: "no-store",
+      signal: reqSignal,
+    });
+    if (res.status === 401) {
+      clearSessionIfGeneration(reqGen);
+      throw new Error(translate("error.managementKeyExpired"));
     }
-  }
-  if (!res.ok) {
-    const errObj = parsed.error as { message?: string } | string | undefined;
-    const msg =
-      typeof errObj === "string"
-        ? errObj
-        : errObj?.message ||
-          (typeof parsed.message === "string" ? parsed.message : translate("error.requestFailed", { status: res.status }));
-    const err = new Error(msg) as Error & { status?: number };
-    err.status = res.status;
+    const text = await res.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        // Non-JSON error body
+      }
+    }
+    if (!res.ok) {
+      const errObj = parsed.error as { message?: string } | string | undefined;
+      const msg =
+        typeof errObj === "string"
+          ? errObj
+          : errObj?.message ||
+            (typeof parsed.message === "string" ? parsed.message : translate("error.requestFailed", { status: res.status }));
+      const err = new Error(msg) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return parsed as unknown as T;
+  } catch (err) {
+    if (timedOut()) {
+      throw new Error(translate("error.requestTimeout"));
+    }
     throw err;
+  } finally {
+    cleanup();
   }
-  return parsed as unknown as T;
 }
 
 export interface CreateTokenPayload {
@@ -151,10 +196,10 @@ export const dashboardApi = {
   },
 
   /** Best-effort discovery of CPA auth files (emails + tier groups) for account scope chips. */
-  async fetchCpaAccounts(): Promise<{ accounts: CpaAccountOption[]; groups: string[] }> {
+  async fetchCpaAccounts(signal?: AbortSignal): Promise<{ accounts: CpaAccountOption[]; groups: string[] }> {
     if (IS_MOCK) return mockApi.fetchCpaAccounts();
     try {
-      const data = await req<Record<string, unknown>>("GET", "/v0/management/auth-files");
+      const data = await req<Record<string, unknown>>("GET", "/v0/management/auth-files", undefined, signal);
       const rawList = (data["auth-files"] ?? data["files"] ?? []) as Record<string, unknown>[];
       const accounts: CpaAccountOption[] = [];
       const groups = new Set<string>();
@@ -177,11 +222,11 @@ export const dashboardApi = {
   },
 
   /** Best-effort discovery of CPA available models for model scope chips. */
-  async fetchCpaModels(): Promise<string[]> {
+  async fetchCpaModels(signal?: AbortSignal): Promise<string[]> {
     if (IS_MOCK) return mockApi.fetchCpaModels();
     const models = new Set<string>();
     try {
-      const data = await req<Record<string, unknown>>("GET", "/v0/management/auth-files");
+      const data = await req<Record<string, unknown>>("GET", "/v0/management/auth-files", undefined, signal);
       const rawList = (data["auth-files"] ?? data["files"] ?? []) as Record<string, unknown>[];
       const sampleFiles = rawList.slice(0, 6);
       await Promise.allSettled(
@@ -191,6 +236,8 @@ export const dashboardApi = {
           const resp = await req<Record<string, unknown>>(
             "GET",
             `/v0/management/auth-files/models?name=${encodeURIComponent(name)}`,
+            undefined,
+            signal,
           );
           const list = (resp.models ?? resp.available_models ?? []) as unknown[];
           for (const entry of list) {
@@ -213,22 +260,32 @@ export const dashboardApi = {
   async personalUsage(apiKey: string, hours: number, signal?: AbortSignal): Promise<PersonalUsageResponse> {
     if (IS_MOCK) return mockApi.personalUsage(apiKey, hours);
     const base = getSession()?.baseUrl || detectCpaBaseUrl();
-    const res = await fetch(
-      `${base}/v0/resource/plugins/cpa-kaname/index.html?api=personal-usage&hours=${hours}`,
-      {
-        headers: { Authorization: `Bearer ${apiKey.trim()}` },
-        cache: "no-store",
-        signal,
-      },
-    );
-    const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok) {
-      const errObj = parsed.error as { code?: string; message?: string } | undefined;
-      if (res.status === 401 || errObj?.code === "invalid_key" || errObj?.code === "unauthorized") {
-        throw new Error(translate("error.invalidTokenKey"));
+    const { signal: reqSignal, timedOut, cleanup } = createRequestSignal(signal);
+    try {
+      const res = await fetch(
+        `${base}/v0/resource/plugins/cpa-kaname/index.html?api=personal-usage&hours=${hours}`,
+        {
+          headers: { Authorization: `Bearer ${apiKey.trim()}` },
+          cache: "no-store",
+          signal: reqSignal,
+        },
+      );
+      const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        const errObj = parsed.error as { code?: string; message?: string } | undefined;
+        if (res.status === 401 || errObj?.code === "invalid_key" || errObj?.code === "unauthorized") {
+          throw new Error(translate("error.invalidTokenKey"));
+        }
+        throw new Error(errObj?.message || translate("error.queryFailed", { status: res.status }));
       }
-      throw new Error(errObj?.message || translate("error.queryFailed", { status: res.status }));
+      return parsed as unknown as PersonalUsageResponse;
+    } catch (err) {
+      if (timedOut()) {
+        throw new Error(translate("error.requestTimeout"));
+      }
+      throw err;
+    } finally {
+      cleanup();
     }
-    return parsed as unknown as PersonalUsageResponse;
   },
 };

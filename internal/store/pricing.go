@@ -81,8 +81,14 @@ func MatchModelPrice(prices []ModelPrice, model string) (ModelPrice, bool) {
 }
 
 // ComputeUsageCostMicroUSD calculates the exact cost in micro-USD and normalized token split
-// (regular input, output, cache read, cache write) for a completed request.
+// using model for both price lookup and provider cache semantics.
 func ComputeUsageCostMicroUSD(prices []ModelPrice, model string, detail UsageDetail) (costMicroUSD int64, regularInput int64, output int64, cacheRead int64, cacheWrite int64) {
+	return ComputeUsageCostWithSemantics(prices, model, model, detail)
+}
+
+// ComputeUsageCostWithSemantics separates price-table rule matching (priceModel) from
+// provider cache-accounting semantics (semanticModel), and honors explicit $0 cache rates.
+func ComputeUsageCostWithSemantics(prices []ModelPrice, priceModel, semanticModel string, detail UsageDetail) (costMicroUSD int64, regularInput int64, output int64, cacheRead int64, cacheWrite int64) {
 	output = detail.OutputTokens
 	if output < 0 {
 		output = 0
@@ -103,7 +109,7 @@ func ComputeUsageCostMicroUSD(prices []ModelPrice, model string, detail UsageDet
 		rawInput = 0
 	}
 
-	if isCacheAdditiveModel(model) {
+	if isCacheAdditiveModel(semanticModel) || isCacheAdditiveModel(priceModel) {
 		regularInput = rawInput
 	} else {
 		if cacheRead > rawInput {
@@ -112,27 +118,26 @@ func ComputeUsageCostMicroUSD(prices []ModelPrice, model string, detail UsageDet
 		regularInput = rawInput - cacheRead
 	}
 
-	price, ok := MatchModelPrice(prices, model)
+	price, ok := MatchModelPrice(prices, priceModel)
 	if !ok {
 		return 0, regularInput, output, cacheRead, cacheWrite
 	}
 
 	if strings.EqualFold(price.BillingMode, "per_call") {
+		if price.PerCallUSD <= 0 {
+			return 0, regularInput, output, cacheRead, cacheWrite
+		}
 		return USDToMicroUSD(price.PerCallUSD), regularInput, output, cacheRead, cacheWrite
 	}
 
-	cacheReadPrice := price.CacheReadPerMillion
-	if cacheReadPrice <= 0 {
-		cacheReadPrice = price.InputPerMillion
-	}
-	cacheWritePrice := price.CacheWritePerMillion
-	if cacheWritePrice <= 0 {
-		cacheWritePrice = price.InputPerMillion
-	}
+	inPrice := math.Max(0, price.InputPerMillion)
+	outPrice := math.Max(0, price.OutputPerMillion)
+	cacheReadPrice := math.Max(0, price.CacheReadPerMillion)
+	cacheWritePrice := math.Max(0, price.CacheWritePerMillion)
 
-	// Micro-USD for N tokens at P USD/1M tokens is simply N * P (since 1 USD = 1e6 micro-USD!).
-	cost := float64(regularInput)*price.InputPerMillion +
-		float64(output)*price.OutputPerMillion +
+	// Micro-USD for N tokens at P USD/1M tokens is N * P (1 USD = 1e6 micro-USD).
+	cost := float64(regularInput)*inPrice +
+		float64(output)*outPrice +
 		float64(cacheRead)*cacheReadPrice +
 		float64(cacheWrite)*cacheWritePrice
 	if math.IsNaN(cost) || math.IsInf(cost, 0) || cost <= 0 {

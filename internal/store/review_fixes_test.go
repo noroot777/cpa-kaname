@@ -1,0 +1,245 @@
+package store
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestTransactionalPersistRollbackAndDirtyRetry(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, _ := newTestStore(t, now)
+
+	tok, plain, err := st.CreateToken(CreateTokenInput{ID: "alice", Name: "Alice"})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// Simulate pending in-memory usage before storage breaks.
+	if ok := st.RecordUsage(tok.TokenID, "", "gpt-5.4", false, UsageDetail{
+		InputTokens:  100_000,
+		OutputTokens: 20_000,
+	}); !ok {
+		t.Fatalf("RecordUsage failed")
+	}
+
+	// Break storage by replacing state file with a non-empty directory so rename fails.
+	statePath := st.statePath
+	if err := os.Remove(statePath); err != nil {
+		t.Fatalf("remove state file: %v", err)
+	}
+	if err := os.Mkdir(statePath, 0o700); err != nil {
+		t.Fatalf("mkdir blocking path: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(statePath, "blocker"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("write blocker: %v", err)
+	}
+
+	// 1. UpdateToken (disable) must fail AND leave in-memory status unchanged (still active).
+	disabled := TokenStatusDisabled
+	if _, err := st.UpdateToken(UpdateTokenInput{
+		ID:               tok.TokenID,
+		ExpectedRevision: &tok.Revision,
+		Status:           &disabled,
+	}); err == nil {
+		t.Fatalf("expected UpdateToken to fail while statePath is blocked")
+	}
+	detail, err := st.TokenDetail(tok.TokenID)
+	if err != nil {
+		t.Fatalf("TokenDetail after failed disable: %v", err)
+	}
+	if detail.Quota.Status != TokenStatusActive {
+		t.Fatalf("status mutated on failed persist: got %s, want active", detail.Quota.Status)
+	}
+
+	// 2. DeleteToken must fail AND keep token intact.
+	if err := st.DeleteToken(tok.TokenID); err == nil {
+		t.Fatalf("expected DeleteToken to fail while statePath is blocked")
+	}
+	if _, err := st.TokenDetail(tok.TokenID); err != nil {
+		t.Fatalf("token disappeared on failed delete: %v", err)
+	}
+
+	// 3. PersistNow fails but MUST preserve pending dirty state for retry after recovery.
+	if err := st.PersistNow(); err == nil {
+		t.Fatalf("expected PersistNow to fail while statePath is blocked")
+	}
+	if !st.hasPendingDirty() {
+		t.Fatalf("expected dirty state preserved after failed PersistNow")
+	}
+
+	// 4. Restore path and verify retry flushes pending usage to disk cleanly.
+	if err := os.RemoveAll(statePath); err != nil {
+		t.Fatalf("remove blocker dir: %v", err)
+	}
+	if err := st.PersistNow(); err != nil {
+		t.Fatalf("retry PersistNow failed after recovery: %v", err)
+	}
+	if st.hasPendingDirty() {
+		t.Fatalf("expected dirty state cleared after successful retry")
+	}
+
+	// Reload from disk to confirm usage & active token survived.
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return now })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: statePath}); err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	rDetail, _, err := reloaded.PersonalDetailBySecret(plain)
+	if err != nil {
+		t.Fatalf("reloaded PersonalDetailBySecret: %v", err)
+	}
+	if rDetail.Quota.Status != TokenStatusActive || rDetail.Quota.UsedMicroUSD <= 0 {
+		t.Fatalf("unexpected reloaded quota: %+v", rDetail.Quota)
+	}
+}
+
+func TestReconfigureFailurePreservesStateAndFlusher(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, _ := newTestStore(t, now)
+	st.StartFlusher()
+	defer st.StopFlusher()
+
+	if _, _, err := st.CreateToken(CreateTokenInput{ID: "alice", Name: "Alice"}); err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	badFile := filepath.Join(t.TempDir(), "corrupt.json")
+	if err := os.WriteFile(badFile, []byte("{not-valid-json"), 0o600); err != nil {
+		t.Fatalf("write corrupt file: %v", err)
+	}
+
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: badFile}); err == nil {
+		t.Fatalf("expected Configure to fail on corrupt JSON")
+	}
+	if !st.FlusherRunning() {
+		t.Fatalf("background flusher must stay running after failed reconfigure")
+	}
+	if _, err := st.TokenDetail("alice"); err != nil {
+		t.Fatalf("existing token must remain intact after failed reconfigure: %v", err)
+	}
+}
+
+func TestZeroCachePricingAndClaudeAliasSemantics(t *testing.T) {
+	prices := []ModelPrice{
+		{
+			Model:                "custom-zero*",
+			BillingMode:          "tokens",
+			InputPerMillion:      2.0,
+			OutputPerMillion:     10.0,
+			CacheReadPerMillion:  0,
+			CacheWritePerMillion: 0,
+		},
+		{
+			Model:                "quick",
+			BillingMode:          "tokens",
+			InputPerMillion:      3.0,
+			OutputPerMillion:     15.0,
+			CacheReadPerMillion:  0.3,
+			CacheWritePerMillion: 3.75,
+		},
+	}
+
+	// Explicit $0 cache read/write must NOT fall back to InputPerMillion ($2).
+	cost, regIn, _, cacheR, cacheW := ComputeUsageCostMicroUSD(prices, "custom-zero-1", UsageDetail{
+		InputTokens:         1_000_000,
+		CachedTokens:        1_000_000,
+		CacheCreationTokens: 500_000,
+	})
+	if cost != 0 || regIn != 0 || cacheR != 1_000_000 || cacheW != 500_000 {
+		t.Fatalf("zero cache pricing billed %d (regIn=%d cacheR=%d cacheW=%d), want 0", cost, regIn, cacheR, cacheW)
+	}
+
+	// Alias "quick" backed by upstream "claude-sonnet-4" keeps additive cache semantics.
+	costAlias, regInA, _, cacheRA, _ := ComputeUsageCostWithSemantics(prices, "quick", "claude-sonnet-4", UsageDetail{
+		InputTokens:     100_000,
+		CacheReadTokens: 900_000,
+	})
+	// 100k * $3 + 900k * $0.30 = 300_000 + 270_000 = 570_000 micro-USD
+	if costAlias != 570_000 || regInA != 100_000 || cacheRA != 900_000 {
+		t.Fatalf("claude alias semantics = (%d, %d, %d), want (570000, 100000, 900000)", costAlias, regInA, cacheRA)
+	}
+}
+
+func TestLegacyMigrationVerifiesWeeklyWindowAndOverwriteInvariants(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, loc) // Wed in week starting 2026-12-14 00:00+08:00
+	st, _ := newTestStore(t, now)
+
+	hCur, _ := HashKey("cpa_cur_week_secret_111111")
+	hOld, _ := HashKey("cpa_old_week_secret_222222")
+	hNoTS, _ := HashKey("cpa_nots_week_secret_333333")
+
+	raw := `{
+		"keys": [
+			{"id":"cur","name":"Current","enabled":true,"key_hash":"` + hCur + `","key_preview":"cpa_cur…1111","weekly_limit_usd":50},
+			{"id":"old","name":"Stale","enabled":true,"key_hash":"` + hOld + `","key_preview":"cpa_old…2222","weekly_limit_usd":50},
+			{"id":"nots","name":"NoTimestamp","enabled":true,"key_hash":"` + hNoTS + `","key_preview":"cpa_not…3333","weekly_limit_usd":50}
+		],
+		"usage": {
+			"cur":  {"weekly": {"total_usd": 12.5, "call_count": 10, "window_start": "2026-12-14T08:00:00+08:00"}},
+			"old":  {"weekly": {"total_usd": 45.0, "call_count": 90, "window_start": "2026-12-08T08:00:00+08:00"}},
+			"nots": {"weekly": {"total_usd": 30.0, "call_count": 50}}
+		}
+	}`
+
+	res, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: raw})
+	if err != nil {
+		t.Fatalf("import legacy: %v", err)
+	}
+	if res.ImportedKeys != 3 || res.ImportedUsage != 1 || res.SkippedUsage != 2 {
+		t.Fatalf("unexpected import counts: %+v", res)
+	}
+
+	dCur, _ := st.TokenDetail("cur")
+	dOld, _ := st.TokenDetail("old")
+	dNoTS, _ := st.TokenDetail("nots")
+	if dCur.Quota.UsedMicroUSD != 12_500_000 {
+		t.Fatalf("cur week spend = %d, want 12500000", dCur.Quota.UsedMicroUSD)
+	}
+	if dOld.Quota.UsedMicroUSD != 0 || dNoTS.Quota.UsedMicroUSD != 0 {
+		t.Fatalf("stale/unverified spend leaked into current week: old=%d nots=%d", dOld.Quota.UsedMicroUSD, dNoTS.Quota.UsedMicroUSD)
+	}
+
+	// OverwriteExisting preserves monotonic Revision and enforces hash uniqueness across IDs.
+	overwriteRaw := `{
+		"keys": [
+			{"id":"cur","name":"Current Updated","enabled":true,"key_hash":"` + hCur + `","key_preview":"cpa_cur…1111","weekly_limit_usd":50},
+			{"id":"dup_id","name":"DupHash","enabled":true,"key_hash":"` + hCur + `","key_preview":"cpa_cur…1111","weekly_limit_usd":50}
+		]
+	}`
+	res2, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: overwriteRaw, OverwriteExisting: true})
+	if err != nil {
+		t.Fatalf("overwrite import: %v", err)
+	}
+	if res2.ImportedKeys != 1 || res2.SkippedKeys != 1 {
+		t.Fatalf("expected dup hash skipped on overwrite: %+v", res2)
+	}
+	dCurAfter, _ := st.TokenDetail("cur")
+	if dCurAfter.Quota.Revision <= dCur.Quota.Revision {
+		t.Fatalf("expected monotonic revision > %d, got %d", dCur.Quota.Revision, dCurAfter.Quota.Revision)
+	}
+}
+
+func TestDeleteTokenCleansWeeklyAndBuckets(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, _ := newTestStore(t, now)
+
+	tok, _, err := st.CreateToken(CreateTokenInput{ID: "temp", Name: "Temp"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	st.RecordUsage(tok.TokenID, "", "gpt-5.4", false, UsageDetail{InputTokens: 1000, OutputTokens: 500})
+
+	if err := st.DeleteToken(tok.TokenID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	st.mu.RLock()
+	_, hasWeekly := st.weekly[tok.TokenID]
+	_, hasBuckets := st.buckets[tok.TokenID]
+	st.mu.RUnlock()
+	if hasWeekly || hasBuckets {
+		t.Fatalf("expected weekly and buckets cleaned on delete, got hasWeekly=%v hasBuckets=%v", hasWeekly, hasBuckets)
+	}
+}

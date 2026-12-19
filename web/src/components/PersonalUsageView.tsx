@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PersonalUsageResponse } from "../types";
 import { dashboardApi } from "../api/client";
 import { formatCompact, formatDateTime, formatNum, multiple, percentage, quotaStatus, usd } from "../lib/format";
@@ -22,24 +22,47 @@ export default function PersonalUsageView() {
   const [error, setError] = useState("");
   const { locale, setLocale, t } = useI18n();
 
-  async function fetchPersonal(key: string, h: number) {
-    setLoading(true);
-    setError("");
-    try {
-      const res = await dashboardApi.personalUsage(key, h);
-      setData(res);
-      setActiveKey(key);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t("personal.queryFailed"));
-    } finally {
-      setLoading(false);
-    }
-  }
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const cancelInFlight = useCallback(() => {
+    requestSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  useEffect(() => cancelInFlight, [cancelInFlight]);
+
+  const fetchPersonal = useCallback(
+    async (key: string, h: number) => {
+      cancelInFlight();
+      const seq = requestSeqRef.current;
+      const ac = new AbortController();
+      abortRef.current = ac;
+
+      setLoading(true);
+      setError("");
+      try {
+        const res = await dashboardApi.personalUsage(key, h, ac.signal);
+        if (ac.signal.aborted || seq !== requestSeqRef.current) return;
+        setData(res);
+        setActiveKey(key);
+      } catch (e) {
+        if (ac.signal.aborted || seq !== requestSeqRef.current) return;
+        setError(e instanceof Error ? e.message : t("personal.queryFailed"));
+      } finally {
+        if (!ac.signal.aborted && seq === requestSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [cancelInFlight, t],
+  );
 
   useEffect(() => {
     if (!activeKey) return;
     void fetchPersonal(activeKey, hours);
-  }, [hours]);
+  }, [activeKey, hours, fetchPersonal]);
 
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -49,6 +72,8 @@ export default function PersonalUsageView() {
   }
 
   function leave() {
+    cancelInFlight();
+    setLoading(false);
     setActiveKey("");
     setEnteredKey("");
     setData(null);
@@ -113,13 +138,22 @@ export default function PersonalUsageView() {
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {langSwitcher}
           <button type="button" className="billing-button" disabled={loading} onClick={() => fetchPersonal(activeKey, hours)}>
-            {t("common.refresh")}
+            {loading ? t("common.loadingShort") : t("common.refresh")}
           </button>
           <button type="button" className="billing-button" onClick={leave}>
             {t("nav.logout")}
           </button>
         </div>
       </div>
+
+      {error && (
+        <div className="billing-error" role="alert">
+          <span>{error}</span>
+          <button type="button" className="billing-button text" onClick={() => fetchPersonal(activeKey, hours)}>
+            {t("common.retry")}
+          </button>
+        </div>
+      )}
 
       <section className="billing-panel billing-quota-panel">
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

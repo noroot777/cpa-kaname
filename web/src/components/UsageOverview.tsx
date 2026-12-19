@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UsageReportResponse } from "../types";
 import { dashboardApi } from "../api/client";
 import { formatCompact, formatDateTime, formatNum, tokenTotal, usd } from "../lib/format";
@@ -19,23 +19,39 @@ export default function UsageOverview() {
   const [report, setReport] = useState<UsageReportResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async (h: number) => {
+    reqSeqRef.current += 1;
+    const seq = reqSeqRef.current;
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+
     setLoading(true);
     try {
       const end = Math.floor(Date.now() / 60_000) * 60;
-      const res = await dashboardApi.usage({ start_ts: end - h * 3600, end_ts: end });
+      const res = await dashboardApi.usage({ start_ts: end - h * 3600, end_ts: end }, ac.signal);
+      if (ac.signal.aborted || seq !== reqSeqRef.current) return;
       setReport(res);
       setError("");
     } catch (e) {
+      if (ac.signal.aborted || seq !== reqSeqRef.current) return;
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted && seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [t]);
 
   useEffect(() => {
     void load(hours);
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+    };
   }, [hours, load]);
 
   const keys = report?.keys ?? [];

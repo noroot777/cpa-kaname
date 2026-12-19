@@ -51,33 +51,52 @@ type LegacyAliasWindows struct {
 }
 
 type LegacyUsageWindow struct {
-	TotalUSD        float64 `json:"total_usd"`
-	InputTokens     int64   `json:"input_tokens"`
-	OutputTokens    int64   `json:"output_tokens"`
-	CacheReadTokens int64   `json:"cache_read_tokens"`
-	CallCount       int64   `json:"call_count"`
+	TotalUSD        float64   `json:"total_usd"`
+	InputTokens     int64     `json:"input_tokens"`
+	OutputTokens    int64     `json:"output_tokens"`
+	CacheReadTokens int64     `json:"cache_read_tokens"`
+	CallCount       int64     `json:"call_count"`
+	WindowStart     time.Time `json:"window_start,omitempty"`
 }
 
 // LegacyImportOptions controls how cpa-key-policy-state.json is imported.
 type LegacyImportOptions struct {
-	StateFilePath     string `json:"state_file_path,omitempty"`
-	RawJSON           string `json:"raw_json,omitempty"`
-	DefaultGroup      string `json:"default_group,omitempty"`
-	ImportAliases     bool   `json:"import_aliases,omitempty"`
-	OverwriteExisting bool   `json:"overwrite_existing,omitempty"`
+	StateFilePath              string `json:"state_file_path,omitempty"`
+	RawJSON                    string `json:"raw_json,omitempty"`
+	DefaultGroup               string `json:"default_group,omitempty"`
+	ImportAliases              bool   `json:"import_aliases,omitempty"`
+	OverwriteExisting          bool   `json:"overwrite_existing,omitempty"`
+	ForceImportUnverifiedUsage bool   `json:"force_import_unverified_usage,omitempty"`
 }
 
 // LegacyImportResult summarizes the migration outcome.
 type LegacyImportResult struct {
-	ImportedKeys    int      `json:"imported_keys"`
-	SkippedKeys     int      `json:"skipped_keys"`
-	ImportedAliases int      `json:"imported_aliases"`
-	DetectedGroup   string   `json:"detected_group,omitempty"`
-	Notes           []string `json:"notes,omitempty"`
+	ImportedKeys     int      `json:"imported_keys"`
+	SkippedKeys      int      `json:"skipped_keys"`
+	ImportedAliases  int      `json:"imported_aliases"`
+	ImportedUsage    int      `json:"imported_usage,omitempty"`
+	SkippedUsage     int      `json:"skipped_usage,omitempty"`
+	DetectedGroup    string   `json:"detected_group,omitempty"`
+	Notes            []string `json:"notes,omitempty"`
 }
 
-// ImportLegacyPolicyState imports keys (preserving sha256 key hashes!), weekly token counts,
-// and optional alias mappings from cpa-key-policy-state.json.
+func legacyWindowHasSpend(win LegacyUsageWindow) bool {
+	return win.TotalUSD > 0 || win.CallCount > 0 || win.InputTokens > 0 || win.OutputTokens > 0 || win.CacheReadTokens > 0
+}
+
+func legacyWindowMatchesCurrentWeek(win LegacyUsageWindow, weekStart, resetsAt int64, forceUnverified bool) bool {
+	if !legacyWindowHasSpend(win) {
+		return false
+	}
+	if win.WindowStart.IsZero() {
+		return forceUnverified
+	}
+	ws := win.WindowStart.Unix()
+	return ws >= weekStart && ws < resetsAt
+}
+
+// ImportLegacyPolicyState transactionally imports keys (preserving sha256 key hashes!),
+// verified current-week usage statistics, and optional alias mappings from cpa-key-policy-state.json.
 func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportResult, error) {
 	var raw []byte
 	var err error
@@ -97,7 +116,6 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		return LegacyImportResult{}, fmt.Errorf("%w: invalid legacy JSON: %v", ErrInvalidInput, err)
 	}
 
-	// Infer common credential group if all legacy aliases targeted a single group (e.g. "pro").
 	detectedGroup := strings.ToLower(strings.TrimSpace(opts.DefaultGroup))
 	if detectedGroup == "" {
 		groups := make(map[string]struct{})
@@ -115,154 +133,203 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		}
 	}
 
-	now := s.now()
-	weekStart, _ := WeekBounds(now)
-	result := LegacyImportResult{DetectedGroup: detectedGroup}
+	var result LegacyImportResult
+	err = s.commitMutation(func() (PersistedState, func(), error) {
+		now := s.now()
+		weekStart, resetsAt := WeekBounds(now)
 
-	s.mu.Lock()
-	for _, lk := range legacy.Keys {
-		id := strings.TrimSpace(lk.ID)
-		hash := strings.TrimSpace(lk.KeyHash)
-		if id == "" || hash == "" {
-			result.SkippedKeys++
-			continue
-		}
-		if existing, ok := s.tokens[id]; ok && !opts.OverwriteExisting {
-			result.SkippedKeys++
-			_ = existing
-			continue
-		}
-		if existingByHash, ok := s.tokensByHash[hash]; ok && existingByHash.ID != id && !opts.OverwriteExisting {
-			result.SkippedKeys++
-			continue
-		}
-
-		status := TokenStatusActive
-		if !lk.Enabled {
-			status = TokenStatusDisabled
-		}
-		name := strings.TrimSpace(lk.Name)
-		if name == "" {
-			name = id
-		}
-		mult := DefaultMultiplierUnits
-		if lk.WeeklyLimitUSD > 0 && s.settings.BaseMicroUSD > 0 {
-			ratio := (USDToMicroUSD(lk.WeeklyLimitUSD) * MultiplierScale) / s.settings.BaseMicroUSD
-			if ratio > 0 {
-				mult = ratio
+		stagedTokens := make(map[string]*TokenRecord, len(s.tokens)+len(legacy.Keys))
+		stagedByHash := make(map[string]*TokenRecord, len(s.tokensByHash)+len(legacy.Keys))
+		for k, v := range s.tokens {
+			cp := cloneToken(*v)
+			stagedTokens[k] = &cp
+			if cp.KeyHash != "" {
+				stagedByHash[cp.KeyHash] = &cp
 			}
-		} else if lk.WeeklyLimitUSD == 0 {
-			// Legacy key had no weekly USD cap -> keep unlimited (0x) so existing users aren't suddenly blocked.
-			mult = 0
 		}
-
-		createdAt := lk.CreatedAt
-		if createdAt.IsZero() {
-			createdAt = now.UTC()
+		stagedWeekly := make(map[string]*WeeklyLedgerEntry, len(s.weekly)+len(legacy.Usage))
+		for k, v := range s.weekly {
+			stagedWeekly[k] = cloneWeeklyEntry(v)
 		}
-		updatedAt := lk.UpdatedAt
-		if updatedAt.IsZero() {
-			updatedAt = now.UTC()
-		}
+		stagedSettings := cloneSettings(s.settings)
+		stagedSeqID := s.nextSeqID
+		res := LegacyImportResult{DetectedGroup: detectedGroup}
 
-		seqID := s.nextSeqID
-		if prev, exists := s.tokens[id]; exists {
-			seqID = prev.SeqID
-			delete(s.tokensByHash, prev.KeyHash)
-		} else {
-			s.nextSeqID++
-		}
-
-		rec := normalizeToken(TokenRecord{
-			ID:                  id,
-			SeqID:               seqID,
-			Name:                name,
-			Status:              status,
-			Revision:            1,
-			KeyHash:             hash,
-			PlainKey:            "", // Legacy file only stored hash; auth works immediately, copy works after rotate.
-			KeyPreview:          lk.KeyPreview,
-			MultiplierUnits:     mult,
-			RPM:                 lk.RPM,
-			CredentialGroup:     detectedGroup,
-			AllowModelsEndpoint: lk.AllowModelsEndpoint,
-			CreatedAt:           createdAt,
-			UpdatedAt:           updatedAt,
-		})
-		s.tokens[rec.ID] = &rec
-		s.tokensByHash[rec.KeyHash] = &rec
-		result.ImportedKeys++
-
-		// Carry over weekly request/token statistics if present.
-		if lu := legacy.Usage[id]; lu != nil {
-			entry := &WeeklyLedgerEntry{
-				WeekStart:       weekStart,
-				UsedMicroUSD:    USDToMicroUSD(lu.Weekly.TotalUSD),
-				Requests:        lu.Weekly.CallCount,
-				InputTokens:     lu.Weekly.InputTokens,
-				OutputTokens:    lu.Weekly.OutputTokens,
-				CacheReadTokens: lu.Weekly.CacheReadTokens,
-				ByModel:         make(map[string]*ModelUsageStats),
+		for _, lk := range legacy.Keys {
+			id := strings.TrimSpace(lk.ID)
+			hash := strings.TrimSpace(lk.KeyHash)
+			if id == "" || hash == "" {
+				res.SkippedKeys++
+				continue
 			}
-			for mName, mw := range lu.ByAlias {
-				entry.ByModel[mName] = &ModelUsageStats{
-					Model:           mName,
-					Requests:        mw.Weekly.CallCount,
-					InputTokens:     mw.Weekly.InputTokens,
-					OutputTokens:    mw.Weekly.OutputTokens,
-					CacheReadTokens: mw.Weekly.CacheReadTokens,
-					CostMicroUSD:    USDToMicroUSD(mw.Weekly.TotalUSD),
+			prev, existsID := stagedTokens[id]
+			if existsID && !opts.OverwriteExisting {
+				res.SkippedKeys++
+				continue
+			}
+			if existingByHash, ok := stagedByHash[hash]; ok && existingByHash.ID != id {
+				// Enforce hash uniqueness across all token IDs even when OverwriteExisting is true.
+				res.SkippedKeys++
+				continue
+			}
+
+			status := TokenStatusActive
+			if !lk.Enabled {
+				status = TokenStatusDisabled
+			}
+			name := strings.TrimSpace(lk.Name)
+			if name == "" {
+				name = id
+			}
+			mult := DefaultMultiplierUnits
+			if lk.WeeklyLimitUSD > 0 && stagedSettings.BaseMicroUSD > 0 {
+				ratio := (USDToMicroUSD(lk.WeeklyLimitUSD) * MultiplierScale) / stagedSettings.BaseMicroUSD
+				if ratio > 0 {
+					mult = ratio
+				}
+			} else if lk.WeeklyLimitUSD == 0 {
+				mult = 0
+			}
+
+			createdAt := lk.CreatedAt
+			if createdAt.IsZero() {
+				createdAt = now.UTC()
+			}
+			updatedAt := lk.UpdatedAt
+			if updatedAt.IsZero() {
+				updatedAt = now.UTC()
+			}
+
+			seqID := stagedSeqID
+			revision := 1
+			if existsID {
+				seqID = prev.SeqID
+				revision = prev.Revision + 1
+				delete(stagedByHash, prev.KeyHash)
+			} else {
+				stagedSeqID++
+			}
+
+			rec := normalizeToken(TokenRecord{
+				ID:                  id,
+				SeqID:               seqID,
+				Name:                name,
+				Status:              status,
+				Revision:            revision,
+				KeyHash:             hash,
+				PlainKey:            "",
+				KeyPreview:          lk.KeyPreview,
+				MultiplierUnits:     mult,
+				RPM:                 lk.RPM,
+				CredentialGroup:     detectedGroup,
+				AllowModelsEndpoint: lk.AllowModelsEndpoint,
+				CreatedAt:           createdAt,
+				UpdatedAt:           updatedAt,
+			})
+			recCopy := rec
+			stagedTokens[recCopy.ID] = &recCopy
+			stagedByHash[recCopy.KeyHash] = &recCopy
+			res.ImportedKeys++
+
+			if lu := legacy.Usage[id]; lu != nil && legacyWindowHasSpend(lu.Weekly) {
+				if legacyWindowMatchesCurrentWeek(lu.Weekly, weekStart, resetsAt, opts.ForceImportUnverifiedUsage) {
+					entry := &WeeklyLedgerEntry{
+						WeekStart:       weekStart,
+						UsedMicroUSD:    USDToMicroUSD(lu.Weekly.TotalUSD),
+						Requests:        lu.Weekly.CallCount,
+						InputTokens:     lu.Weekly.InputTokens,
+						OutputTokens:    lu.Weekly.OutputTokens,
+						CacheReadTokens: lu.Weekly.CacheReadTokens,
+						ByModel:         make(map[string]*ModelUsageStats),
+					}
+					for mName, mw := range lu.ByAlias {
+						if !legacyWindowMatchesCurrentWeek(mw.Weekly, weekStart, resetsAt, opts.ForceImportUnverifiedUsage) {
+							continue
+						}
+						entry.ByModel[mName] = &ModelUsageStats{
+							Model:           mName,
+							Requests:        mw.Weekly.CallCount,
+							InputTokens:     mw.Weekly.InputTokens,
+							OutputTokens:    mw.Weekly.OutputTokens,
+							CacheReadTokens: mw.Weekly.CacheReadTokens,
+							CostMicroUSD:    USDToMicroUSD(mw.Weekly.TotalUSD),
+						}
+					}
+					stagedWeekly[recCopy.ID] = entry
+					res.ImportedUsage++
+				} else {
+					res.SkippedUsage++
 				}
 			}
-			s.weekly[rec.ID] = entry
 		}
-	}
 
-	if opts.ImportAliases && len(legacy.Aliases) > 0 {
-		existingAliases := make(map[string]int, len(s.settings.Aliases))
-		for i, a := range s.settings.Aliases {
-			existingAliases[strings.ToLower(a.Alias)] = i
+		if opts.ImportAliases && len(legacy.Aliases) > 0 {
+			existingAliases := make(map[string]int, len(stagedSettings.Aliases))
+			for i, a := range stagedSettings.Aliases {
+				existingAliases[strings.ToLower(a.Alias)] = i
+			}
+			for _, la := range legacy.Aliases {
+				if len(la.Targets) == 0 {
+					continue
+				}
+				isIdentity := len(la.Targets) == 1 && strings.EqualFold(la.Alias, la.Targets[0].TargetModel)
+				if isIdentity {
+					continue
+				}
+				targets := make([]AliasTarget, 0, len(la.Targets))
+				for _, t := range la.Targets {
+					targets = append(targets, AliasTarget{
+						Provider:    t.Provider,
+						TargetModel: t.TargetModel,
+						Group:       t.Group,
+					})
+				}
+				mapped := AliasMapping{
+					Alias:    la.Alias,
+					Dispatch: la.Dispatch,
+					Targets:  targets,
+				}
+				key := strings.ToLower(la.Alias)
+				if idx, ok := existingAliases[key]; ok {
+					stagedSettings.Aliases[idx] = mapped
+				} else {
+					stagedSettings.Aliases = append(stagedSettings.Aliases, mapped)
+					existingAliases[key] = len(stagedSettings.Aliases) - 1
+				}
+				res.ImportedAliases++
+			}
+			if res.ImportedAliases > 0 {
+				stagedSettings.Revision++
+			}
 		}
-		for _, la := range legacy.Aliases {
-			// Skip identity aliases where alias == target_model and only 1 target unless explicitly needed.
-			if len(la.Targets) == 0 {
-				continue
-			}
-			isIdentity := len(la.Targets) == 1 && strings.EqualFold(la.Alias, la.Targets[0].TargetModel)
-			if isIdentity {
-				continue
-			}
-			targets := make([]AliasTarget, 0, len(la.Targets))
-			for _, t := range la.Targets {
-				targets = append(targets, AliasTarget{
-					Provider:    t.Provider,
-					TargetModel: t.TargetModel,
-					Group:       t.Group,
-				})
-			}
-			mapped := AliasMapping{
-				Alias:    la.Alias,
-				Dispatch: la.Dispatch,
-				Targets:  targets,
-			}
-			key := strings.ToLower(la.Alias)
-			if idx, ok := existingAliases[key]; ok {
-				s.settings.Aliases[idx] = mapped
-			} else {
-				s.settings.Aliases = append(s.settings.Aliases, mapped)
-				existingAliases[key] = len(s.settings.Aliases) - 1
-			}
-			result.ImportedAliases++
-		}
-		s.settings.Revision++
-	}
-	s.mu.Unlock()
 
-	if err := s.PersistNow(); err != nil {
+		snapshot := buildPersistedState(
+			stagedSeqID,
+			stagedSettings,
+			stagedTokens,
+			stagedWeekly,
+			s.previousWeek,
+			s.buckets,
+			now.UTC(),
+		)
+		apply := func() {
+			s.tokens = stagedTokens
+			s.tokensByHash = stagedByHash
+			s.weekly = stagedWeekly
+			s.settings = stagedSettings
+			s.nextSeqID = stagedSeqID
+			result = res
+		}
+		return snapshot, apply, nil
+	})
+	if err != nil {
 		return LegacyImportResult{}, err
 	}
 	if result.ImportedKeys > 0 {
 		result.Notes = append(result.Notes, "Original key hashes preserved so existing cpa_... keys keep authenticating; plaintext backfills on next request or via key rotation.")
+	}
+	if result.SkippedUsage > 0 {
+		result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedUsage))
 	}
 	return result, nil
 }
