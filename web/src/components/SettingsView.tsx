@@ -41,14 +41,31 @@ export default function SettingsView({ toast }: Props) {
   const [importing, setImporting] = useState(false);
   const [importRes, setImportRes] = useState<LegacyImportResult | null>(null);
   const mountedRef = useRef(true);
-  // Single monotonic generation shared across load, saveQuotaAndSchedule, savePrices, and runImport
-  // so a slow Reload can never overwrite a newer Save/Import, and a stale Save can never clobber a newer Reload.
+  // Single monotonic generation shared across load/save/import for data publication ordering,
+  // paired with per-channel busy operation IDs so canceling stale data publication NEVER
+  // strands a busy flag (loading / saving / importing).
   const stateSeqRef = useRef(0);
+  const loadOpRef = useRef(0);
+  const saveOpRef = useRef(0);
+  const importOpRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stateSeqRef.current += 1;
+      loadOpRef.current += 1;
+      saveOpRef.current += 1;
+      importOpRef.current += 1;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
 
   const load = useCallback(async () => {
     stateSeqRef.current += 1;
     const seq = stateSeqRef.current;
+    const loadOp = ++loadOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const ac = new AbortController();
@@ -72,20 +89,14 @@ export default function SettingsView({ toast }: Props) {
       if (!mountedRef.current || ac.signal.aborted || seq !== stateSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("settings.loadFailed"));
     } finally {
-      if (mountedRef.current && !ac.signal.aborted && seq === stateSeqRef.current && getSessionGeneration() === startGen) {
+      if (mountedRef.current && loadOpRef.current === loadOp) {
         setLoading(false);
       }
     }
   }, [t]);
 
   useEffect(() => {
-    mountedRef.current = true;
     void load();
-    return () => {
-      mountedRef.current = false;
-      stateSeqRef.current += 1;
-      loadAbortRef.current?.abort();
-    };
   }, [load]);
 
   const baseMicroUsd = useMemo(() => {
@@ -102,6 +113,7 @@ export default function SettingsView({ toast }: Props) {
     if (!settings || saving || !baseMicroUsd) return;
     stateSeqRef.current += 1;
     const seq = stateSeqRef.current;
+    const saveOp = ++saveOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const ac = new AbortController();
@@ -137,7 +149,7 @@ export default function SettingsView({ toast }: Props) {
       if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("common.saveFailed"));
     } finally {
-      if (isCurrent()) {
+      if (mountedRef.current && saveOpRef.current === saveOp) {
         setSaving(false);
       }
     }
@@ -148,6 +160,7 @@ export default function SettingsView({ toast }: Props) {
     if (!settings || saving) return;
     stateSeqRef.current += 1;
     const seq = stateSeqRef.current;
+    const saveOp = ++saveOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const isCurrent = () =>
@@ -173,7 +186,7 @@ export default function SettingsView({ toast }: Props) {
       if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("settings.savePricesFailed"));
     } finally {
-      if (isCurrent()) {
+      if (mountedRef.current && saveOpRef.current === saveOp) {
         setSaving(false);
       }
     }
@@ -184,6 +197,7 @@ export default function SettingsView({ toast }: Props) {
     if (importing) return;
     stateSeqRef.current += 1;
     const seq = stateSeqRef.current;
+    const importOp = ++importOpRef.current;
     const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const ac = new AbortController();
@@ -218,7 +232,7 @@ export default function SettingsView({ toast }: Props) {
       if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("settings.migrateFailed"));
     } finally {
-      if (isCurrent()) {
+      if (mountedRef.current && importOpRef.current === importOp) {
         setImporting(false);
       }
     }

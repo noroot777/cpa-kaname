@@ -52,6 +52,7 @@ export default function TokenFormDialog({
   // Monotonic identity for each dialog session (open / close / target switch).
   // Late saves or conflict reloads from a closed/replaced form MUST NOT close or mutate the active form.
   const formInstanceRef = useRef(0);
+  const saveOpRef = useRef(0);
   const discoveryAbortRef = useRef<AbortController | null>(null);
   const reloadAbortRef = useRef<AbortController | null>(null);
 
@@ -69,6 +70,7 @@ export default function TokenFormDialog({
     return () => {
       mountedRef.current = false;
       formInstanceRef.current += 1;
+      saveOpRef.current += 1;
       discoveryAbortRef.current?.abort();
       reloadAbortRef.current?.abort();
     };
@@ -99,6 +101,7 @@ export default function TokenFormDialog({
     const dlg = dialogRef.current;
     if (!dlg) return;
     formInstanceRef.current += 1;
+    saveOpRef.current += 1;
     const instanceId = formInstanceRef.current;
     const startGen = getSessionGeneration();
     reloadAbortRef.current?.abort();
@@ -170,6 +173,7 @@ export default function TokenFormDialog({
     e.preventDefault();
     if (saving) return;
     const instanceId = formInstanceRef.current;
+    const saveOp = ++saveOpRef.current;
     const startGen = getSessionGeneration();
     const isCurrentForm = () =>
       mountedRef.current &&
@@ -245,7 +249,7 @@ export default function TokenFormDialog({
       if (e2.status === 409) setConflict(true);
       setFormError(e2.message || t("common.saveFailed"));
     } finally {
-      if (isCurrentForm()) {
+      if (mountedRef.current && saveOpRef.current === saveOp) {
         setSaving(false);
       }
     }
@@ -283,6 +287,7 @@ export default function TokenFormDialog({
 
   function handleDialogClose() {
     formInstanceRef.current += 1;
+    saveOpRef.current += 1;
     setSaving(false);
     onClose();
   }

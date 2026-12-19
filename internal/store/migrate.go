@@ -262,8 +262,11 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 					if prevW := s.weekly[recCopy.ID]; prevW != nil {
 						baseWeeklyBeforeImport[recCopy.ID] = cloneWeeklyEntry(prevW)
 					}
-					stagedWeekly[recCopy.ID] = entry
-					importedWeekly[recCopy.ID] = cloneWeeklyEntry(entry)
+					// Monotonic merge with existing current-week ledger: importing an earlier
+					// backup from the same week must NEVER reduce already-recorded spend or refund quota.
+					mergedStaged := mergeMonotonicWeekly(baseWeeklyBeforeImport[recCopy.ID], entry)
+					stagedWeekly[recCopy.ID] = mergedStaged
+					importedWeekly[recCopy.ID] = cloneWeeklyEntry(mergedStaged)
 					res.ImportedUsage++
 				} else {
 					res.SkippedUsage++
@@ -336,10 +339,20 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				s.tokens[finalRec.ID] = &finalRec
 				s.tokensByHash[finalRec.KeyHash] = &finalRec
 			}
+			nowWeekStart, _ := WeekBounds(s.now())
 			for id, imp := range importedWeekly {
+				// Never publish a pre-rollover week entry if the weekly boundary advanced during disk write.
+				if nowWeekStart > imp.WeekStart {
+					continue
+				}
+				live := s.weekly[id]
+				if live != nil && live.WeekStart > imp.WeekStart {
+					continue
+				}
 				merged := cloneWeeklyEntry(imp)
-				if live := s.weekly[id]; live != nil && live.WeekStart == merged.WeekStart {
+				if live != nil && live.WeekStart == merged.WeekStart {
 					mergeConcurrentWeeklyDelta(merged, baseWeeklyBeforeImport[id], live)
+					merged = mergeMonotonicWeekly(live, merged)
 				}
 				s.weekly[id] = merged
 			}
@@ -364,6 +377,58 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		result.Notes = append(result.Notes, fmt.Sprintf("Skipped %d legacy weekly usage record(s) from prior or unverified week windows.", result.SkippedUsage))
 	}
 	return result, nil
+}
+
+// mergeMonotonicWeekly merges an imported current-week ledger into an existing
+// same-week ledger without ever reducing spend, requests, tokens, daily totals, or per-model stats.
+func mergeMonotonicWeekly(existing, incoming *WeeklyLedgerEntry) *WeeklyLedgerEntry {
+	if incoming == nil {
+		return cloneWeeklyEntry(existing)
+	}
+	if existing == nil || existing.WeekStart != incoming.WeekStart {
+		return cloneWeeklyEntry(incoming)
+	}
+	maxI64 := func(a, b int64) int64 {
+		if b > a {
+			return b
+		}
+		return a
+	}
+	out := cloneWeeklyEntry(existing)
+	out.UsedMicroUSD = maxI64(out.UsedMicroUSD, incoming.UsedMicroUSD)
+	out.Requests = maxI64(out.Requests, incoming.Requests)
+	out.Failed = maxI64(out.Failed, incoming.Failed)
+	out.InputTokens = maxI64(out.InputTokens, incoming.InputTokens)
+	out.OutputTokens = maxI64(out.OutputTokens, incoming.OutputTokens)
+	out.CacheReadTokens = maxI64(out.CacheReadTokens, incoming.CacheReadTokens)
+	out.CacheWriteTokens = maxI64(out.CacheWriteTokens, incoming.CacheWriteTokens)
+	out.ReasoningTokens = maxI64(out.ReasoningTokens, incoming.ReasoningTokens)
+	for i := 0; i < 7; i++ {
+		out.DailyMicroUSD[i] = maxI64(out.DailyMicroUSD[i], incoming.DailyMicroUSD[i])
+	}
+	if out.ByModel == nil {
+		out.ByModel = make(map[string]*ModelUsageStats)
+	}
+	for mName, ims := range incoming.ByModel {
+		if ims == nil {
+			continue
+		}
+		cur := out.ByModel[mName]
+		if cur == nil {
+			cp := *ims
+			out.ByModel[mName] = &cp
+			continue
+		}
+		cur.Requests = maxI64(cur.Requests, ims.Requests)
+		cur.Failed = maxI64(cur.Failed, ims.Failed)
+		cur.InputTokens = maxI64(cur.InputTokens, ims.InputTokens)
+		cur.OutputTokens = maxI64(cur.OutputTokens, ims.OutputTokens)
+		cur.CacheReadTokens = maxI64(cur.CacheReadTokens, ims.CacheReadTokens)
+		cur.CacheWriteTokens = maxI64(cur.CacheWriteTokens, ims.CacheWriteTokens)
+		cur.ReasoningTokens = maxI64(cur.ReasoningTokens, ims.ReasoningTokens)
+		cur.CostMicroUSD = maxI64(cur.CostMicroUSD, ims.CostMicroUSD)
+	}
+	return out
 }
 
 // mergeConcurrentWeeklyDelta adds any runtime usage recorded between stage and apply

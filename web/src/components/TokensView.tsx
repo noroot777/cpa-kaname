@@ -41,8 +41,20 @@ export default function TokensView({ toast }: Props) {
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
   const mountedRef = useRef(true);
   const deleteInstanceRef = useRef(0);
+  const savingOpRef = useRef(0);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deleteInstanceRef.current += 1;
+      savingOpRef.current += 1;
+      loadSeqRef.current += 1;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
 
   const load = useCallback(async () => {
     loadSeqRef.current += 1;
@@ -62,21 +74,14 @@ export default function TokensView({ toast }: Props) {
       if (!mountedRef.current || ac.signal.aborted || seq !== loadSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
-      if (mountedRef.current && !ac.signal.aborted && seq === loadSeqRef.current && getSessionGeneration() === startGen) {
+      if (mountedRef.current && seq === loadSeqRef.current) {
         setLoading(false);
       }
     }
   }, [t]);
 
   useEffect(() => {
-    mountedRef.current = true;
     void load();
-    return () => {
-      mountedRef.current = false;
-      deleteInstanceRef.current += 1;
-      loadSeqRef.current += 1;
-      loadAbortRef.current?.abort();
-    };
   }, [load]);
 
   const openForm = useCallback((tok: QuotaView | null) => {
@@ -105,6 +110,7 @@ export default function TokensView({ toast }: Props) {
 
   async function toggleStatus(tok: QuotaView) {
     if (saving) return;
+    const op = ++savingOpRef.current;
     const startGen = getSessionGeneration();
     setSaving(true);
     try {
@@ -125,7 +131,7 @@ export default function TokensView({ toast }: Props) {
       if (!mountedRef.current || getSessionGeneration() !== startGen) return;
       toast(e instanceof Error ? e.message : t("common.actionFailed"));
     } finally {
-      if (mountedRef.current && getSessionGeneration() === startGen) {
+      if (mountedRef.current && savingOpRef.current === op) {
         setSaving(false);
       }
     }
@@ -148,6 +154,7 @@ export default function TokensView({ toast }: Props) {
     if (!deleting || saving) return;
     const targetId = deleting.token_id;
     const delInstance = deleteInstanceRef.current;
+    const op = ++savingOpRef.current;
     const startGen = getSessionGeneration();
     const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
     const isCurrentDialog = () => isSameSession() && deleteInstanceRef.current === delInstance;
@@ -168,7 +175,7 @@ export default function TokensView({ toast }: Props) {
         toast(e instanceof Error ? e.message : t("common.deleteFailed"));
       }
     } finally {
-      if (isCurrentDialog()) {
+      if (mountedRef.current && savingOpRef.current === op) {
         setSaving(false);
       }
     }
@@ -348,6 +355,7 @@ export default function TokensView({ toast }: Props) {
                             className="billing-button text danger-text"
                             onClick={() => {
                               deleteInstanceRef.current += 1;
+                              savingOpRef.current += 1;
                               setSaving(false);
                               setDeleting(tok);
                               deleteDialogRef.current?.showModal();
@@ -408,6 +416,7 @@ export default function TokensView({ toast }: Props) {
         aria-labelledby="delete-title"
         onClose={() => {
           deleteInstanceRef.current += 1;
+          savingOpRef.current += 1;
           setSaving(false);
           setDeleting(null);
         }}

@@ -36,6 +36,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
   const dialogRef = useRef<HTMLDialogElement>(null);
   const mountedRef = useRef(true);
   const drawerInstanceRef = useRef(0);
+  const rotateOpRef = useRef(0);
   const [detail, setDetail] = useState<TokenDetailView | null>(null);
   const [detailErr, setDetailErr] = useState("");
   const [hours, setHours] = useState(2);
@@ -48,11 +49,13 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
     return () => {
       mountedRef.current = false;
       drawerInstanceRef.current += 1;
+      rotateOpRef.current += 1;
     };
   }, []);
 
   useEffect(() => {
     drawerInstanceRef.current += 1;
+    rotateOpRef.current += 1;
     setRotating(false);
     const dlg = dialogRef.current;
     if (!dlg) return;
@@ -133,6 +136,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
     if (!q || rotating) return;
     if (!window.confirm(t("drawer.rotateConfirm", { name: q.name }))) return;
     const instanceId = drawerInstanceRef.current;
+    const rotateOp = ++rotateOpRef.current;
     const targetId = q.token_id;
     const startGen = getSessionGeneration();
     const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
@@ -162,7 +166,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
         toast(e instanceof Error ? e.message : t("drawer.rotateFailed"));
       }
     } finally {
-      if (isCurrentDrawer()) {
+      if (mountedRef.current && rotateOpRef.current === rotateOp) {
         setRotating(false);
       }
     }
@@ -175,6 +179,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
       aria-labelledby="drawer-token-title"
       onClose={() => {
         drawerInstanceRef.current += 1;
+        rotateOpRef.current += 1;
         setRotating(false);
         onClose();
       }}

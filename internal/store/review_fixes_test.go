@@ -323,3 +323,84 @@ func TestEmptyImportPreservesUsageAndReverseAliasSemanticsAndPruning(t *testing.
 		t.Fatalf("expected inactive token buckets pruned after 8 days, got %d", remainingBuckets)
 	}
 }
+
+func TestOverwriteImportNeverReducesCurrentWeekSpend(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, loc)
+	st, _ := newTestStore(t, now)
+
+	_, plain, err := st.CreateToken(CreateTokenInput{ID: "alice", Name: "Alice"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	hash, _ := HashKey(plain)
+
+	// Record $10.00 spend (1M output @ $10/1M) on gpt-5.4.
+	if ok := st.RecordUsage("alice", "", "gpt-5.4", false, UsageDetail{OutputTokens: 1_000_000}); !ok {
+		t.Fatalf("RecordUsage failed")
+	}
+
+	// Overwrite-import an earlier current-week backup with only $2.00 spend -> MUST NOT drop below $10.00!
+	smallerBackup := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
+		"usage": {"alice": {"weekly": {"total_usd": 2.0, "call_count": 3, "window_start": "2026-12-14T08:00:00+08:00"}}}
+	}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: smallerBackup, OverwriteExisting: true}); err != nil {
+		t.Fatalf("overwrite smaller backup: %v", err)
+	}
+	d1, _ := st.TokenDetail("alice")
+	if d1.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("earlier backup refunded quota: got %d, want 10000000", d1.Quota.UsedMicroUSD)
+	}
+	if len(d1.ModelCosts) == 0 || d1.ModelCosts[0].Model != "gpt-5.4" {
+		t.Fatalf("existing per-model costs lost on overwrite import: %+v", d1.ModelCosts)
+	}
+
+	// Overwrite-import a higher current-week backup ($14.00) -> advances monotonically to $14.00 and is idempotent on repeat.
+	largerBackup := `{
+		"keys": [{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + hash + `","key_preview":"cpa_ali…0001","weekly_limit_usd":50}],
+		"usage": {"alice": {"weekly": {"total_usd": 14.0, "call_count": 20, "window_start": "2026-12-14T08:00:00+08:00"}}}
+	}`
+	for i := 0; i < 2; i++ {
+		if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: largerBackup, OverwriteExisting: true}); err != nil {
+			t.Fatalf("overwrite larger backup pass %d: %v", i, err)
+		}
+	}
+	d2, _ := st.TokenDetail("alice")
+	if d2.Quota.UsedMicroUSD != 14_000_000 {
+		t.Fatalf("expected idempotent monotonic spend 14000000, got %d", d2.Quota.UsedMicroUSD)
+	}
+}
+
+func TestBackfillHashGuardAndSamePathRebuildsDeletedStateFile(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, _ := newTestStore(t, now)
+
+	oldPlain := "cpa_old_secret_value_111111111"
+	oldHash, _ := HashKey(oldPlain)
+	newHash, _ := HashKey("cpa_new_secret_value_222222222")
+
+	// Import token with newHash and empty PlainKey.
+	raw := `{"keys":[{"id":"alice","name":"Alice","enabled":true,"key_hash":"` + newHash + `","key_preview":"cpa_new…2222"}]}`
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: raw}); err != nil {
+		t.Fatalf("import: %v", err)
+	}
+
+	// Late backfill carrying oldHash MUST NOT attach oldPlain onto the newHash token.
+	st.backfillPlainKey("alice", oldHash, oldPlain)
+	d, _ := st.TokenDetail("alice")
+	if d.Quota.Copyable || d.Quota.PlainKey != "" {
+		t.Fatalf("stale hash backfill corrupted token plaintext: copyable=%v plain=%q", d.Quota.Copyable, d.Quota.PlainKey)
+	}
+
+	// Externally deleting the state file and running same-path Configure must rebuild it.
+	if err := os.Remove(st.statePath); err != nil {
+		t.Fatalf("remove state file: %v", err)
+	}
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: st.statePath}); err != nil {
+		t.Fatalf("same-path reconfigure after delete: %v", err)
+	}
+	if _, err := os.Stat(st.statePath); err != nil {
+		t.Fatalf("expected state file rebuilt on same-path reconfigure: %v", err)
+	}
+}

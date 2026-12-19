@@ -26,13 +26,13 @@ type AuthDecision struct {
 	Reason           string
 }
 
-func (s *Store) backfillPlainKey(tokenID, plain string) {
+func (s *Store) backfillPlainKey(tokenID, expectedHash, plain string) {
 	trimmed := strings.TrimSpace(plain)
 	if trimmed == "" {
 		return
 	}
 	s.mu.Lock()
-	if tok, ok := s.tokens[tokenID]; ok && tok.PlainKey == "" {
+	if tok, ok := s.tokens[tokenID]; ok && tok.KeyHash == expectedHash && tok.PlainKey == "" {
 		tok.PlainKey = trimmed
 		tok.KeyPreview = PreviewKey(tok.PlainKey)
 		s.dirtyGen++
@@ -143,7 +143,7 @@ func (s *Store) Authenticate(method, path string, headers http.Header, query url
 	s.mu.RUnlock()
 
 	if tokCopy.PlainKey == "" {
-		s.backfillPlainKey(tokCopy.ID, rawKey)
+		s.backfillPlainKey(tokCopy.ID, hash, rawKey)
 	}
 
 	if tokCopy.Status != TokenStatusActive {

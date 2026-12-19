@@ -42,7 +42,7 @@ export default function UsageOverview() {
       if (ac.signal.aborted || seq !== reqSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
-      if (!ac.signal.aborted && seq === reqSeqRef.current && getSessionGeneration() === startGen) {
+      if (!ac.signal.aborted && seq === reqSeqRef.current) {
         setLoading(false);
       }
     }

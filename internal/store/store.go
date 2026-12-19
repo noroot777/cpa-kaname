@@ -145,13 +145,29 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			s.mu.Unlock()
 			return nil
 		}
-		// Validate that the existing state file is still readable and valid JSON.
+		// Validate that the existing state file is still readable and valid JSON;
+		// if it was removed externally, rebuild it from the authoritative live state.
 		if raw, err := os.ReadFile(statePath); err == nil {
 			var check PersistedState
 			if err := json.Unmarshal(raw, &check); err != nil {
 				return fmt.Errorf("parse state file %s: %w", statePath, err)
 			}
-		} else if !errors.Is(err, os.ErrNotExist) {
+		} else if errors.Is(err, os.ErrNotExist) {
+			s.mu.RLock()
+			rebuildSnapshot := s.buildPersistedStateLocked()
+			rebuildGen := s.dirtyGen
+			s.mu.RUnlock()
+			if err := writeStateFile(statePath, rebuildSnapshot); err != nil {
+				return err
+			}
+			s.mu.Lock()
+			if rebuildGen > s.flushedGen {
+				s.flushedGen = rebuildGen
+			}
+			s.enabled = cfg.Enabled
+			s.mu.Unlock()
+			return nil
+		} else {
 			return fmt.Errorf("read state file %s: %w", statePath, err)
 		}
 		s.mu.Lock()

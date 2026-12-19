@@ -257,7 +257,7 @@ const ru: Record<MessageKey, string> = {
   "settings.migrateJson": "Или вставьте содержимое cpa-key-policy-state.json (имеет приоритет)",
   "settings.migrateSummary": "Импортировано ключей: {{imported}} (пропущено: {{skipped}})",
   "settings.migrateUsageImported": "Импортировано записей расхода за текущую неделю: {{count}}",
-  "settings.migrateUsageSkipped": "Пропущено записей расхода за прошлую неделю или без метки времени: {{count}} (текущий расход остаётся $0)",
+  "settings.migrateUsageSkipped": "Пропущено записей расхода за прошлую неделю или без метки времени: {{count}} (не добавлены; текущий расход сохранён)",
   "settings.migrateUsageSkippedHint": "Если вы убедились, что резервная копия относится к текущей неделе, отметьте обе опции ниже и повторите импорт.",
   "settings.migrateForceUnverified": "Включить расход без метки времени окна (только если подтверждено для текущей недели)",
   "settings.migrateOverwrite": "Перезаписать существующие ключи с тем же ID (для доимпорта расхода или обновления статуса)",

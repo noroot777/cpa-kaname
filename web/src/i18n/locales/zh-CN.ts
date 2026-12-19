@@ -255,7 +255,7 @@ const zhCN = {
   "settings.migrateJson": "或直接粘贴 cpa-key-policy-state.json 内容（填写此项时优先使用）",
   "settings.migrateSummary": "已导入 {{imported}} 个令牌（跳过 {{skipped}} 个）",
   "settings.migrateUsageImported": "已导入 {{count}} 条本周消费记录",
-  "settings.migrateUsageSkipped": "已跳过 {{count}} 条跨周或缺少时间窗口的消费记录（当前周已用保持 $0）",
+  "settings.migrateUsageSkipped": "已跳过 {{count}} 条跨周或缺少时间窗口的消费记录（未计入本周，已有本周消费保持不变）",
   "settings.migrateUsageSkippedHint": "如已确认该备份属于本周，可勾选下方「导入无时间窗口消费」与「覆盖已有同 ID 令牌」后重新导入。",
   "settings.migrateForceUnverified": "导入缺少时间窗口的旧消费记录（仅在已核实属于本周时勾选）",
   "settings.migrateOverwrite": "覆盖已有同 ID 令牌（用于补导本周消费或更新状态）",

@@ -257,7 +257,7 @@ const zhTW: Record<MessageKey, string> = {
   "settings.migrateJson": "或直接貼上 cpa-key-policy-state.json 內容（填寫此項時優先使用）",
   "settings.migrateSummary": "已匯入 {{imported}} 個權杖（略過 {{skipped}} 個）",
   "settings.migrateUsageImported": "已匯入 {{count}} 筆本週消費紀錄",
-  "settings.migrateUsageSkipped": "已略過 {{count}} 筆跨週或缺少時間視窗的消費紀錄（目前週已用維持 $0）",
+  "settings.migrateUsageSkipped": "已略過 {{count}} 筆跨週或缺少時間視窗的消費紀錄（未計入本週，既有本週消費維持不變）",
   "settings.migrateUsageSkippedHint": "若已確認此備份屬於本週，可勾選下方「匯入無時間視窗消費」與「覆寫既有同 ID 權杖」後重新匯入。",
   "settings.migrateForceUnverified": "匯入缺少時間視窗的舊消費紀錄（僅在已核實屬於本週時勾選）",
   "settings.migrateOverwrite": "覆寫既有同 ID 權杖（用於補匯本週消費或更新狀態）",
