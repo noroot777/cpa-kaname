@@ -10,6 +10,7 @@ import type {
 } from "../types";
 import { detectCpaBaseUrl } from "../store/panelAuth";
 import { clearSession, getSession } from "../store/session";
+import { translate } from "../i18n";
 import { mockApi } from "./mock";
 
 const IS_MOCK = import.meta.env.VITE_MOCK === "1";
@@ -17,7 +18,7 @@ const PLUGIN_BASE = "/v0/management/plugins/cpa-kaname";
 
 async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const s = getSession();
-  if (!s) throw new Error("会话已失效，请重新登录");
+  if (!s) throw new Error(translate("error.sessionExpired"));
   const res = await fetch(`${s.baseUrl}${path}`, {
     method,
     headers: {
@@ -30,7 +31,7 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
   });
   if (res.status === 401) {
     clearSession();
-    throw new Error("管理密钥已失效，请重新登录");
+    throw new Error(translate("error.managementKeyExpired"));
   }
   const text = await res.text();
   let parsed: Record<string, unknown> = {};
@@ -46,7 +47,8 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
     const msg =
       typeof errObj === "string"
         ? errObj
-        : errObj?.message || (typeof parsed.message === "string" ? parsed.message : `请求失败 (${res.status})`);
+        : errObj?.message ||
+          (typeof parsed.message === "string" ? parsed.message : translate("error.requestFailed", { status: res.status }));
     const err = new Error(msg) as Error & { status?: number };
     err.status = res.status;
     throw err;
@@ -221,8 +223,11 @@ export const dashboardApi = {
     );
     const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
-      const errObj = parsed.error as { message?: string } | undefined;
-      throw new Error(errObj?.message || (res.status === 401 ? "令牌 Key 无效或不存在" : `查询失败 (${res.status})`));
+      const errObj = parsed.error as { code?: string; message?: string } | undefined;
+      if (res.status === 401 || errObj?.code === "invalid_key" || errObj?.code === "unauthorized") {
+        throw new Error(translate("error.invalidTokenKey"));
+      }
+      throw new Error(errObj?.message || translate("error.queryFailed", { status: res.status }));
     }
     return parsed as unknown as PersonalUsageResponse;
   },

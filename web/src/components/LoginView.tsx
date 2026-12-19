@@ -1,12 +1,15 @@
 import { useState } from "react";
-import { detectCpaBaseUrl } from "../store/panelAuth";
+import { detectCpaBaseUrl, isEmbedded } from "../store/panelAuth";
 import { clearSession, setSession, verifySession } from "../store/session";
+import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n } from "../i18n";
 
 export default function LoginView() {
   const [baseUrl, setBaseUrl] = useState(() => detectCpaBaseUrl());
   const [secretKey, setSecretKey] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const { locale, setLocale, t } = useI18n();
+  const embedded = isEmbedded();
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -18,7 +21,7 @@ export default function LoginView() {
       await verifySession();
     } catch (err) {
       clearSession();
-      setError(err instanceof Error ? err.message : "验证失败");
+      setError(err instanceof Error ? err.message : t("login.verifyFailed"));
     } finally {
       setLoading(false);
     }
@@ -27,10 +30,26 @@ export default function LoginView() {
   return (
     <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 20 }}>
       <section className="billing-panel" style={{ width: "min(390px, 100%)" }}>
-        <h1 style={{ fontSize: 18, fontWeight: 650, margin: "0 0 16px" }}>CPA Kaname</h1>
+        <div className="billing-panel-header" style={{ marginBottom: 16 }}>
+          <h1 style={{ fontSize: 18, fontWeight: 650, margin: 0 }}>CPA Kaname</h1>
+          {!embedded && (
+            <div className="console-segmented" role="group" aria-label={t("nav.langAria")}>
+              {SUPPORTED_LOCALES.map((loc) => (
+                <button
+                  key={loc}
+                  type="button"
+                  aria-pressed={locale === loc}
+                  onClick={() => setLocale(loc, true)}
+                >
+                  {LOCALE_LABELS[loc]}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <form onSubmit={onSubmit} style={{ display: "grid", gap: 14 }}>
           <label className="billing-field" style={{ margin: 0 }}>
-            CPA 地址
+            {t("login.cpaUrl")}
             <input
               className="billing-input billing-mono"
               required
@@ -39,7 +58,7 @@ export default function LoginView() {
             />
           </label>
           <label className="billing-field" style={{ margin: 0 }}>
-            管理密钥
+            {t("login.managementKey")}
             <input
               className="billing-input billing-mono"
               type="password"
@@ -51,7 +70,7 @@ export default function LoginView() {
           </label>
           {error && <div className="billing-error" role="alert">{error}</div>}
           <button type="submit" className="billing-button primary" disabled={loading}>
-            {loading ? "连接中…" : "进入管理"}
+            {loading ? t("login.connecting") : t("login.submit")}
           </button>
         </form>
       </section>

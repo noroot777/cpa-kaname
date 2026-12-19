@@ -13,6 +13,7 @@ import {
   quotaStatus,
   usd,
 } from "../lib/format";
+import { useT } from "../i18n";
 import TokenDetailDrawer from "./TokenDetailDrawer";
 
 interface Props {
@@ -42,6 +43,7 @@ const EMPTY_FORM: FormState = {
 };
 
 export default function TokensView({ toast }: Props) {
+  const t = useT();
   const [tokens, setTokens] = useState<QuotaView[]>([]);
   const [baseMicroUsd, setBaseMicroUsd] = useState(50_000_000);
   const [loading, setLoading] = useState(true);
@@ -74,11 +76,11 @@ export default function TokensView({ toast }: Props) {
       setBaseMicroUsd(snap.base_micro_usd);
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取失败");
+      setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -130,14 +132,14 @@ export default function TokensView({ toast }: Props) {
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return tokens.filter((t) => {
+    return tokens.filter((tok) => {
       const matchQuery =
         !q ||
-        t.name.toLowerCase().includes(q) ||
-        `#${t.seq_id}`.includes(q) ||
-        t.token_id.toLowerCase().includes(q) ||
-        t.key_preview.toLowerCase().includes(q);
-      const matchStatus = !statusFilter || quotaStatus(t).tone === statusFilter;
+        tok.name.toLowerCase().includes(q) ||
+        `#${tok.seq_id}`.includes(q) ||
+        tok.token_id.toLowerCase().includes(q) ||
+        tok.key_preview.toLowerCase().includes(q);
+      const matchStatus = !statusFilter || quotaStatus(tok).tone === statusFilter;
       return matchQuery && matchStatus;
     });
   }, [tokens, search, statusFilter]);
@@ -182,7 +184,7 @@ export default function TokensView({ toast }: Props) {
       const units = decimalUnits(form.multiplier, 10_000, 1000);
       const rpm = form.rpm.trim() ? Number(form.rpm.trim()) : 0;
       if (!Number.isInteger(rpm) || rpm < 0) {
-        throw new Error("RPM 必须为非负整数");
+        throw new Error(t("error.rpmInteger"));
       }
       const allowedModels = parseCsvList(form.allowedModels);
       const blockedModels = parseCsvList(form.blockedModels);
@@ -203,7 +205,7 @@ export default function TokensView({ toast }: Props) {
         });
         formDialogRef.current?.close();
         await load();
-        toast("已保存并立即生效");
+        toast(t("tokens.toastSaved"));
       } else {
         const res = await dashboardApi.createToken({
           name: form.name.trim(),
@@ -220,15 +222,15 @@ export default function TokensView({ toast }: Props) {
         setCreatedPlain({ name: res.token.name, key: res.plain_key });
         try {
           await navigator.clipboard.writeText(res.plain_key);
-          toast("已创建并复制密钥");
+          toast(t("tokens.toastCreatedCopied"));
         } catch {
-          toast("已创建令牌");
+          toast(t("tokens.toastCreated"));
         }
       }
     } catch (err) {
       const e2 = err as Error & { status?: number };
       if (e2.status === 409) setConflict(true);
-      setFormError(e2.message || "保存失败");
+      setFormError(e2.message || t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -244,9 +246,13 @@ export default function TokensView({ toast }: Props) {
         status: tok.status === "active" ? "disabled" : "active",
       });
       await load();
-      toast(tok.status === "active" ? `已停用 ${tok.name}` : `已启用 ${tok.name}`);
+      toast(
+        tok.status === "active"
+          ? t("tokens.toastDisabled", { name: tok.name })
+          : t("tokens.toastEnabled", { name: tok.name }),
+      );
     } catch (e) {
-      toast(e instanceof Error ? e.message : "操作失败");
+      toast(e instanceof Error ? e.message : t("common.actionFailed"));
     } finally {
       setSaving(false);
     }
@@ -254,14 +260,14 @@ export default function TokensView({ toast }: Props) {
 
   async function copyToken(tok: QuotaView) {
     if (!tok.plain_key) {
-      toast("旧版导入密钥无明文，请点开详情执行轮换");
+      toast(t("tokens.toastNoPlaintext"));
       return;
     }
     try {
       await navigator.clipboard.writeText(tok.plain_key);
-      toast("已复制令牌");
+      toast(t("tokens.toastCopied"));
     } catch {
-      toast("剪贴板不可用");
+      toast(t("common.clipboardUnavailable"));
     }
   }
 
@@ -273,9 +279,9 @@ export default function TokensView({ toast }: Props) {
       deleteDialogRef.current?.close();
       setDeleting(null);
       await load();
-      toast("已删除令牌");
+      toast(t("tokens.toastDeleted"));
     } catch (e) {
-      toast(e instanceof Error ? e.message : "删除失败");
+      toast(e instanceof Error ? e.message : t("common.deleteFailed"));
     } finally {
       setSaving(false);
     }
@@ -285,9 +291,9 @@ export default function TokensView({ toast }: Props) {
     const id = editing?.token_id;
     await load();
     const snap = await dashboardApi.listTokens();
-    const latest = snap.data.find((t) => t.token_id === id);
+    const latest = snap.data.find((tok) => tok.token_id === id);
     if (!latest) {
-      setFormError("该令牌已被删除，请关闭窗口。");
+      setFormError(t("tokens.deletedDuringEdit"));
       return;
     }
     formDialogRef.current?.close();
@@ -297,20 +303,23 @@ export default function TokensView({ toast }: Props) {
   return (
     <div className="billing-page">
       <div className="billing-heading">
-        <h1>令牌与额度</h1>
+        <h1>{t("tokens.title")}</h1>
         <button type="button" className="billing-button primary" onClick={() => openForm(null)}>
-          ＋ 创建令牌
+          {t("tokens.createBtn")}
         </button>
       </div>
 
       <div className="billing-callout">
-        1x = <strong className="billing-mono">{usd(baseMicroUsd)}</strong> / 周 · 0x 不限额但继续记账 · 调额立即生效，已用不清零。
+        {t("tokens.calloutPrefix")}
+        <strong className="billing-mono">{usd(baseMicroUsd)}</strong>
+        {t("tokens.calloutSuffix")}
       </div>
 
       {createdPlain && (
         <div className="billing-callout created-banner">
           <div>
-            <strong>{createdPlain.name}</strong> 新密钥：<code className="billing-mono">{createdPlain.key}</code>
+            <strong>{createdPlain.name}</strong> {t("tokens.newKeyLabel")}{" "}
+            <code className="billing-mono">{createdPlain.key}</code>
           </div>
           <div style={{ display: "flex", gap: 6 }}>
             <button
@@ -319,16 +328,16 @@ export default function TokensView({ toast }: Props) {
               onClick={async () => {
                 try {
                   await navigator.clipboard.writeText(createdPlain.key);
-                  toast("已复制密钥");
+                  toast(t("tokens.toastCopiedKey"));
                 } catch {
-                  toast("剪贴板不可用");
+                  toast(t("common.clipboardUnavailable"));
                 }
               }}
             >
-              复制
+              {t("common.copy")}
             </button>
             <button type="button" className="billing-button text" onClick={() => setCreatedPlain(null)}>
-              关闭
+              {t("common.close")}
             </button>
           </div>
         </div>
@@ -338,7 +347,7 @@ export default function TokensView({ toast }: Props) {
         <div className="billing-error" role="alert">
           <span>{error}</span>
           <button type="button" className="billing-button text" onClick={load}>
-            重试
+            {t("common.retry")}
           </button>
         </div>
       )}
@@ -349,8 +358,8 @@ export default function TokensView({ toast }: Props) {
             className="billing-input"
             style={{ width: 220 }}
             value={search}
-            aria-label="搜索人员或令牌"
-            placeholder="搜索人员、#ID 或 Key"
+            aria-label={t("tokens.searchAria")}
+            placeholder={t("tokens.searchPlaceholder")}
             onChange={(e) => {
               setSearch(e.target.value);
               setPage(1);
@@ -358,43 +367,43 @@ export default function TokensView({ toast }: Props) {
           />
           <select
             className="billing-input"
-            aria-label="筛选令牌状态"
+            aria-label={t("tokens.statusAria")}
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);
               setPage(1);
             }}
           >
-            <option value="">所有状态</option>
-            <option value="success">使用正常</option>
-            <option value="warning">接近上限</option>
-            <option value="danger">额度耗尽</option>
-            <option value="neutral">已停用</option>
+            <option value="">{t("status.all")}</option>
+            <option value="success">{t("status.active")}</option>
+            <option value="warning">{t("status.nearLimit")}</option>
+            <option value="danger">{t("status.exhausted")}</option>
+            <option value="neutral">{t("status.disabled")}</option>
           </select>
           <button type="button" className="billing-button" onClick={load}>
-            刷新
+            {t("common.refresh")}
           </button>
-          <span className="billing-note">{filtered.length} 个令牌</span>
+          <span className="billing-note">{t("tokens.count", { count: filtered.length })}</span>
         </div>
 
         {loading ? (
-          <p className="billing-empty">正在读取…</p>
+          <p className="billing-empty">{t("common.loading")}</p>
         ) : visible.length === 0 ? (
           <p className="billing-empty">
-            {tokens.length === 0 ? "暂无令牌，点击右上角「创建令牌」或在「计费设置」导入旧版密钥。" : "没有符合条件的令牌。"}
+            {tokens.length === 0 ? t("tokens.emptyNone") : t("tokens.emptyFiltered")}
           </p>
         ) : (
           <div className="billing-table-wrap">
             <table className="billing-table">
               <thead>
                 <tr>
-                  <th>令牌 / 使用者</th>
-                  <th>使用状态</th>
-                  <th>周倍数</th>
-                  <th>本周用量 / 周额度</th>
-                  <th>剩余额度</th>
-                  <th>范围</th>
-                  <th>操作</th>
+                  <th>{t("tokens.colToken")}</th>
+                  <th>{t("tokens.colStatus")}</th>
+                  <th>{t("tokens.colMultiplier")}</th>
+                  <th>{t("tokens.colUsageLimit")}</th>
+                  <th>{t("tokens.colRemaining")}</th>
+                  <th>{t("tokens.colScope")}</th>
+                  <th>{t("tokens.colActions")}</th>
                 </tr>
               </thead>
               <tbody>
@@ -404,7 +413,7 @@ export default function TokensView({ toast }: Props) {
                     <tr key={tok.token_id}>
                       <td>
                         <button type="button" className="billing-token-person" onClick={() => setSelected(tok)}>
-                          <span className="console-avatar">{(tok.name || "令")[0]}</span>
+                          <span className="console-avatar">{(tok.name || t("common.tokenFallbackInitial"))[0]}</span>
                           <span>
                             <strong>{tok.name}</strong>
                             <small className="billing-mono">
@@ -423,7 +432,10 @@ export default function TokensView({ toast }: Props) {
                       <td className="billing-mono">
                         {usd(tok.used_micro_usd)} / {usd(tok.limit_micro_usd)}
                         <small>
-                          计费请求 {formatNum(tok.weekly_requests)} 次 · {formatCompact(tok.weekly_tokens)} tokens
+                          {t("common.billedRequests", {
+                            count: formatNum(tok.weekly_requests),
+                            tokens: formatCompact(tok.weekly_tokens),
+                          })}
                         </small>
                         {tok.limit_micro_usd !== null && (
                           <div className={`billing-meter ${st.tone}`}>
@@ -433,7 +445,9 @@ export default function TokensView({ toast }: Props) {
                       </td>
                       <td className="billing-mono">
                         {usd(tok.remaining_micro_usd)}
-                        {tok.overage_micro_usd > 0 && <small>超额 {usd(tok.overage_micro_usd)}</small>}
+                        {tok.overage_micro_usd > 0 && (
+                          <small>{t("common.overage", { amount: usd(tok.overage_micro_usd) })}</small>
+                        )}
                       </td>
                       <td>
                         <span className="billing-badge">{formatScopeLabel(tok)}</span>
@@ -441,19 +455,19 @@ export default function TokensView({ toast }: Props) {
                       <td>
                         <div className="token-actions">
                           <button type="button" className="billing-button text" onClick={() => openForm(tok)}>
-                            编辑
+                            {t("common.edit")}
                           </button>
                           <button
                             type="button"
                             className="billing-button text"
                             disabled={!tok.copyable}
-                            title={tok.copyable ? "复制完整 API Key" : "旧版导入密钥暂无明文；成员下次调用后自动同步，或点开详情轮换"}
+                            title={tok.copyable ? t("tokens.copyKeyTitle") : t("tokens.noPlaintextTitle")}
                             onClick={() => copyToken(tok)}
                           >
-                            {tok.copyable ? "复制" : "无明文"}
+                            {tok.copyable ? t("common.copy") : t("tokens.noPlaintext")}
                           </button>
                           <button type="button" className="billing-button text" disabled={saving} onClick={() => toggleStatus(tok)}>
-                            {tok.status === "active" ? "停用" : "启用"}
+                            {tok.status === "active" ? t("common.disable") : t("common.enable")}
                           </button>
                           <button
                             type="button"
@@ -463,7 +477,7 @@ export default function TokensView({ toast }: Props) {
                               deleteDialogRef.current?.showModal();
                             }}
                           >
-                            删除
+                            {t("common.delete")}
                           </button>
                         </div>
                       </td>
@@ -476,16 +490,16 @@ export default function TokensView({ toast }: Props) {
         )}
 
         <div className="billing-pagination">
-          <span>每周一 00:00 北京时间重置</span>
+          <span>{t("tokens.resetSchedule")}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <button type="button" className="billing-button" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-              上一页
+              {t("common.prevPage")}
             </button>
             <span className="billing-mono">
               {safePage} / {pageCount}
             </span>
             <button type="button" className="billing-button" disabled={safePage >= pageCount} onClick={() => setPage((p) => Math.min(pageCount, p + 1))}>
-              下一页
+              {t("common.nextPage")}
             </button>
           </div>
         </div>
@@ -501,22 +515,22 @@ export default function TokensView({ toast }: Props) {
 
       {/* Create / Edit Modal */}
       <dialog ref={formDialogRef} className="billing-dialog" aria-labelledby="token-form-title">
-        <h2 id="token-form-title">{editing ? "编辑令牌与额度" : "创建令牌"}</h2>
+        <h2 id="token-form-title">{editing ? t("tokens.modalEditTitle") : t("tokens.modalCreateTitle")}</h2>
         <form onSubmit={handleSave}>
           <div className="billing-grid-2">
             <label className="billing-field" style={{ margin: 0 }}>
-              人员 / 备注名
+              {t("tokens.fieldName")}
               <input
                 className="billing-input"
                 required
                 maxLength={120}
                 value={form.name}
-                placeholder="例如：林知夏"
+                placeholder={t("tokens.fieldNamePlaceholder")}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
               />
             </label>
             <label className="billing-field" style={{ margin: 0 }}>
-              个人周倍数
+              {t("tokens.fieldMultiplier")}
               <input
                 className="billing-input billing-mono"
                 required
@@ -527,15 +541,15 @@ export default function TokensView({ toast }: Props) {
                 value={form.multiplier}
                 onChange={(e) => setForm((f) => ({ ...f, multiplier: e.target.value }))}
               />
-              <small>默认 1x；0x 表示不限额，最多四位小数。</small>
+              <small>{t("tokens.fieldMultiplierHint")}</small>
             </label>
           </div>
 
           {preview && (
             <div className="billing-callout" style={{ marginTop: 14 }}>
-              周上限 <strong className="billing-mono">{usd(preview.limit)}</strong> · 已用{" "}
-              <strong className="billing-mono">{usd(preview.used)}</strong> · 新剩余{" "}
-              <strong className="billing-mono">{usd(preview.remaining)}</strong>
+              {t("tokens.previewLimit")} <strong className="billing-mono">{usd(preview.limit)}</strong> ·{" "}
+              {t("tokens.previewUsed")} <strong className="billing-mono">{usd(preview.used)}</strong> ·{" "}
+              {t("tokens.previewRemaining")} <strong className="billing-mono">{usd(preview.remaining)}</strong>
             </div>
           )}
 
@@ -546,7 +560,7 @@ export default function TokensView({ toast }: Props) {
               style={{ paddingLeft: 0 }}
               onClick={() => setShowAdvanced((v) => !v)}
             >
-              {showAdvanced ? "▾ 收起范围与限速规则" : "▸ 范围与限速规则（默认不限，所有模型与账号可用）"}
+              {showAdvanced ? t("tokens.advancedHide") : t("tokens.advancedShow")}
             </button>
           </div>
 
@@ -554,23 +568,23 @@ export default function TokensView({ toast }: Props) {
             <div style={{ marginTop: 6, paddingTop: 10, borderTop: "1px solid var(--border-color)" }}>
               <div className="billing-grid-2">
                 <label className="billing-field" style={{ margin: 0 }}>
-                  RPM 上限（每分钟请求数）
+                  {t("tokens.fieldRpm")}
                   <input
                     className="billing-input billing-mono"
                     type="number"
                     min="0"
                     step="1"
-                    placeholder="留空或 0 不限"
+                    placeholder={t("tokens.fieldRpmPlaceholder")}
                     value={form.rpm}
                     onChange={(e) => setForm((f) => ({ ...f, rpm: e.target.value }))}
                   />
                 </label>
                 <label className="billing-field" style={{ margin: 0 }}>
-                  凭证档位 / 组
+                  {t("tokens.fieldGroup")}
                   <input
                     className="billing-input"
                     list="cpa-group-options"
-                    placeholder="留空不限（如 pro / team）"
+                    placeholder={t("tokens.fieldGroupPlaceholder")}
                     value={form.credentialGroup}
                     onChange={(e) => setForm((f) => ({ ...f, credentialGroup: e.target.value }))}
                   />
@@ -583,7 +597,7 @@ export default function TokensView({ toast }: Props) {
               </div>
 
               <label className="billing-field">
-                允许模型（逗号分隔，支持通配符如 gpt-5*，留空不限）
+                {t("tokens.fieldAllowedModels")}
                 <input
                   className="billing-input billing-mono"
                   value={form.allowedModels}
@@ -610,7 +624,7 @@ export default function TokensView({ toast }: Props) {
               </label>
 
               <label className="billing-field">
-                禁用模型（逗号分隔）
+                {t("tokens.fieldBlockedModels")}
                 <input
                   className="billing-input billing-mono"
                   value={form.blockedModels}
@@ -619,7 +633,7 @@ export default function TokensView({ toast }: Props) {
               </label>
 
               <label className="billing-field">
-                允许账号（邮箱或凭证文件名，留空不额外限制）
+                {t("tokens.fieldAllowedAccounts")}
                 <input
                   className="billing-input"
                   value={form.allowedAccounts}
@@ -654,7 +668,7 @@ export default function TokensView({ toast }: Props) {
               <span>{formError}</span>
               {conflict && editing && (
                 <button type="button" className="billing-button" onClick={reloadEditing}>
-                  重新加载
+                  {t("tokens.reloadBtn")}
                 </button>
               )}
             </div>
@@ -662,10 +676,10 @@ export default function TokensView({ toast }: Props) {
 
           <div className="billing-actions">
             <button type="button" className="billing-button" disabled={saving} onClick={() => formDialogRef.current?.close()}>
-              取消
+              {t("common.cancel")}
             </button>
             <button type="submit" className="billing-button primary" disabled={saving}>
-              {saving ? "保存中…" : "保存并立即生效"}
+              {saving ? t("tokens.saving") : t("tokens.saveApply")}
             </button>
           </div>
         </form>
@@ -673,14 +687,14 @@ export default function TokensView({ toast }: Props) {
 
       {/* Delete Confirmation Modal */}
       <dialog ref={deleteDialogRef} className="billing-dialog" style={{ width: "min(440px, calc(100% - 28px))" }} aria-labelledby="delete-title">
-        <h2 id="delete-title">删除 {deleting?.name || "令牌"}？</h2>
-        <p className="billing-note">该令牌将立即失效，此操作不可撤销。</p>
+        <h2 id="delete-title">{t("tokens.deleteTitle", { name: deleting?.name || t("tokens.deleteFallbackName") })}</h2>
+        <p className="billing-note">{t("tokens.deleteHint")}</p>
         <div className="billing-actions">
           <button type="button" className="billing-button" disabled={saving} onClick={() => deleteDialogRef.current?.close()}>
-            取消
+            {t("common.cancel")}
           </button>
           <button type="button" className="billing-button danger" disabled={saving} onClick={confirmDelete}>
-            确认删除
+            {t("tokens.deleteConfirm")}
           </button>
         </div>
       </dialog>

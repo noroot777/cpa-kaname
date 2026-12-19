@@ -2,14 +2,15 @@ import { useEffect, useState } from "react";
 import type { PersonalUsageResponse } from "../types";
 import { dashboardApi } from "../api/client";
 import { formatCompact, formatDateTime, formatNum, multiple, percentage, quotaStatus, usd } from "../lib/format";
+import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n, type MessageKey } from "../i18n";
 import UsageHistogram from "./UsageHistogram";
 
-const HOUR_OPTIONS = [
-  { value: 1, label: "最近 1 小时" },
-  { value: 2, label: "最近 2 小时" },
-  { value: 6, label: "最近 6 小时" },
-  { value: 24, label: "最近 24 小时" },
-  { value: 168, label: "最近 7 天" },
+const HOUR_OPTIONS: { value: number; key: MessageKey }[] = [
+  { value: 1, key: "range.last1h" },
+  { value: 2, key: "range.last2h" },
+  { value: 6, key: "range.last6h" },
+  { value: 24, key: "range.last24h" },
+  { value: 168, key: "range.last7d" },
 ];
 
 export default function PersonalUsageView() {
@@ -19,6 +20,7 @@ export default function PersonalUsageView() {
   const [data, setData] = useState<PersonalUsageResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const { locale, setLocale, t } = useI18n();
 
   async function fetchPersonal(key: string, h: number) {
     setLoading(true);
@@ -28,7 +30,7 @@ export default function PersonalUsageView() {
       setData(res);
       setActiveKey(key);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "查询失败");
+      setError(e instanceof Error ? e.message : t("personal.queryFailed"));
     } finally {
       setLoading(false);
     }
@@ -53,14 +55,32 @@ export default function PersonalUsageView() {
     setError("");
   }
 
+  const langSwitcher = (
+    <div className="console-segmented" role="group" aria-label={t("nav.langAria")}>
+      {SUPPORTED_LOCALES.map((loc) => (
+        <button
+          key={loc}
+          type="button"
+          aria-pressed={locale === loc}
+          onClick={() => setLocale(loc, true)}
+        >
+          {LOCALE_LABELS[loc]}
+        </button>
+      ))}
+    </div>
+  );
+
   if (!data) {
     return (
       <div style={{ display: "grid", placeItems: "center", padding: "36px 0" }}>
         <section className="billing-panel" style={{ width: "min(400px, 100%)" }}>
-          <h1 style={{ fontSize: 20, margin: "0 0 14px" }}>个人用量查询</h1>
+          <div className="billing-panel-header" style={{ marginBottom: 14 }}>
+            <h1 style={{ fontSize: 20, margin: 0 }}>{t("personal.title")}</h1>
+            {langSwitcher}
+          </div>
           <form onSubmit={onSubmit} style={{ display: "grid", gap: 14 }}>
             <label className="billing-field" style={{ margin: 0 }}>
-              令牌 Key
+              {t("personal.tokenKeyLabel")}
               <input
                 className="billing-input billing-mono"
                 type="password"
@@ -74,7 +94,7 @@ export default function PersonalUsageView() {
             </label>
             {error && <div className="billing-error" role="alert">{error}</div>}
             <button type="submit" className="billing-button primary" disabled={loading}>
-              {loading ? "验证中…" : "查看用量"}
+              {loading ? t("personal.verifying") : t("personal.submit")}
             </button>
           </form>
         </section>
@@ -90,12 +110,13 @@ export default function PersonalUsageView() {
     <div style={{ maxWidth: 660, margin: "0 auto", display: "grid", gap: 18 }}>
       <div className="billing-heading">
         <h1>{q.name}</h1>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          {langSwitcher}
           <button type="button" className="billing-button" disabled={loading} onClick={() => fetchPersonal(activeKey, hours)}>
-            刷新
+            {t("common.refresh")}
           </button>
           <button type="button" className="billing-button" onClick={leave}>
-            退出
+            {t("nav.logout")}
           </button>
         </div>
       </div>
@@ -104,10 +125,15 @@ export default function PersonalUsageView() {
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className={`billing-badge ${st.tone}`}>{st.label}</span>
           <span className="billing-note billing-mono">
-            计费请求 {formatNum(q.weekly_requests)} 次 · {formatCompact(q.weekly_tokens)} tokens
+            {t("common.billedRequests", {
+              count: formatNum(q.weekly_requests),
+              tokens: formatCompact(q.weekly_tokens),
+            })}
           </span>
         </div>
-        <div className="billing-note" style={{ marginTop: 14 }}>本周剩余 / {multiple(q.multiplier_units)}</div>
+        <div className="billing-note" style={{ marginTop: 14 }}>
+          {t("drawer.weeklyRemaining", { mult: multiple(q.multiplier_units) })}
+        </div>
         <div className="billing-mono" style={{ fontSize: 32, fontWeight: 700, letterSpacing: "-0.8px" }}>
           {usd(q.remaining_micro_usd)}
         </div>
@@ -117,39 +143,40 @@ export default function PersonalUsageView() {
           </div>
         )}
         <div className="billing-summary-row" style={{ marginTop: 8 }}>
-          <span>已用 <strong className="billing-mono">{usd(q.used_micro_usd)}</strong></span>
-          <span>上限 <strong className="billing-mono">{usd(q.limit_micro_usd)}</strong></span>
+          <span>{t("drawer.used")} <strong className="billing-mono">{usd(q.used_micro_usd)}</strong></span>
+          <span>{t("drawer.limit")} <strong className="billing-mono">{usd(q.limit_micro_usd)}</strong></span>
         </div>
         <div className="billing-summary-row">
-          <span className="billing-note">下次重置</span>
+          <span className="billing-note">{t("drawer.nextReset")}</span>
           <span className="billing-mono">{formatDateTime(q.resets_at)}</span>
         </div>
       </section>
 
       <section className="billing-panel">
         <div className="billing-panel-header">
-          <h3>Token 用量</h3>
+          <h3>{t("drawer.tokenUsage")}</h3>
           <select
             className="billing-input"
+            aria-label={t("drawer.usageRangeAria")}
             value={hours}
             onChange={(e) => setHours(Number(e.target.value))}
           >
             {HOUR_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>{o.label}</option>
+              <option key={o.value} value={o.value}>{t(o.key)}</option>
             ))}
           </select>
         </div>
         {series && series.total > 0 ? (
           <UsageHistogram item={series} range={data.activity} compact />
         ) : (
-          <p className="billing-note">此时间范围内暂无调用。</p>
+          <p className="billing-note">{t("drawer.noCalls")}</p>
         )}
       </section>
 
       <section className="billing-panel">
-        <h3 style={{ marginBottom: 8 }}>本周模型费用</h3>
+        <h3 style={{ marginBottom: 8 }}>{t("drawer.weeklyModelCosts")}</h3>
         {data.detail.model_costs.length === 0 ? (
-          <p className="billing-note">本周暂无消费记录。</p>
+          <p className="billing-note">{t("personal.noWeeklySpend")}</p>
         ) : (
           data.detail.model_costs.map((m) => (
             <div key={m.model} className="billing-summary-row">

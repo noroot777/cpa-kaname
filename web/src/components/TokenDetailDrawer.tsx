@@ -11,6 +11,7 @@ import {
   quotaStatus,
   usd,
 } from "../lib/format";
+import { useT, type MessageKey } from "../i18n";
 import UsageHistogram from "./UsageHistogram";
 
 interface Props {
@@ -21,15 +22,16 @@ interface Props {
   toast: (msg: string) => void;
 }
 
-const HOUR_OPTIONS = [
-  { value: 1, label: "最近 1 小时" },
-  { value: 2, label: "最近 2 小时" },
-  { value: 6, label: "最近 6 小时" },
-  { value: 24, label: "最近 24 小时" },
-  { value: 168, label: "最近 7 天" },
+const HOUR_OPTIONS: { value: number; key: MessageKey }[] = [
+  { value: 1, key: "range.last1h" },
+  { value: 2, key: "range.last2h" },
+  { value: 6, key: "range.last6h" },
+  { value: 24, key: "range.last24h" },
+  { value: 168, key: "range.last7d" },
 ];
 
 export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, toast }: Props) {
+  const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [detail, setDetail] = useState<TokenDetailView | null>(null);
   const [detailErr, setDetailErr] = useState("");
@@ -63,7 +65,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
         if (!ac.signal.aborted) setDetail(res);
       })
       .catch((e) => {
-        if (!ac.signal.aborted) setDetailErr(e instanceof Error ? e.message : "详情读取失败");
+        if (!ac.signal.aborted) setDetailErr(e instanceof Error ? e.message : t("drawer.detailLoadFailed"));
       });
     return () => ac.abort();
   }, [token?.token_id, token?.revision]);
@@ -84,7 +86,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
         if (!ac.signal.aborted) setUsage(res);
       })
       .catch((e) => {
-        if (!ac.signal.aborted) setUsageErr(e instanceof Error ? e.message : "用量读取失败");
+        if (!ac.signal.aborted) setUsageErr(e instanceof Error ? e.message : t("drawer.usageLoadFailed"));
       });
     return () => ac.abort();
   }, [token?.token_id, hours]);
@@ -95,20 +97,20 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
 
   async function copyKey() {
     if (!q?.plain_key) {
-      toast("该密钥为旧版导入哈希，请先轮换生成可复制的新密钥");
+      toast(t("drawer.toastLegacyRotate"));
       return;
     }
     try {
       await navigator.clipboard.writeText(q.plain_key);
-      toast("已复制令牌");
+      toast(t("tokens.toastCopied"));
     } catch {
-      toast("剪贴板不可用");
+      toast(t("common.clipboardUnavailable"));
     }
   }
 
   async function rotateKey() {
     if (!q || rotating) return;
-    if (!window.confirm(`确认轮换「${q.name}」的密钥？旧密钥将立即失效。`)) return;
+    if (!window.confirm(t("drawer.rotateConfirm", { name: q.name }))) return;
     setRotating(true);
     try {
       const res = await dashboardApi.rotateToken(q.token_id);
@@ -116,12 +118,12 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
       onChanged();
       try {
         await navigator.clipboard.writeText(res.plain_key);
-        toast("已轮换并复制新密钥");
+        toast(t("drawer.toastRotatedCopied"));
       } catch {
-        toast(`新密钥：${res.plain_key}`);
+        toast(t("drawer.toastRotatedKey", { key: res.plain_key }));
       }
     } catch (e) {
-      toast(e instanceof Error ? e.message : "轮换失败");
+      toast(e instanceof Error ? e.message : t("drawer.rotateFailed"));
     } finally {
       setRotating(false);
     }
@@ -148,10 +150,10 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
             <div>
               <h2 id="drawer-token-title" style={{ margin: 0 }}>{q.name}</h2>
               <p className="billing-note">
-                #{q.seq_id} · {q.rpm > 0 ? `RPM ${q.rpm}` : "RPM 不限"} · 范围 {formatScopeLabel(q)}
+                #{q.seq_id} · {q.rpm > 0 ? `RPM ${q.rpm}` : t("drawer.rpmUnlimited")} · {t("drawer.scopePrefix", { scope: formatScopeLabel(q) })}
               </p>
             </div>
-            <button type="button" className="billing-button" aria-label="关闭" onClick={() => dialogRef.current?.close()}>
+            <button type="button" className="billing-button" aria-label={t("common.close")} onClick={() => dialogRef.current?.close()}>
               ✕
             </button>
           </div>
@@ -160,12 +162,15 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <span className={`billing-badge ${status.tone}`}>{status.label}</span>
               <span className="billing-note billing-mono">
-                计费请求 {formatNum(q.weekly_requests)} 次 · {formatCompact(q.weekly_tokens)} tokens
+                {t("common.billedRequests", {
+                  count: formatNum(q.weekly_requests),
+                  tokens: formatCompact(q.weekly_tokens),
+                })}
               </span>
             </div>
 
             <div className="billing-note" style={{ marginTop: 14 }}>
-              本周剩余 / {multiple(q.multiplier_units)}
+              {t("drawer.weeklyRemaining", { mult: multiple(q.multiplier_units) })}
             </div>
             <div className="billing-mono" style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.8px", marginTop: 2 }}>
               {usd(q.remaining_micro_usd)}
@@ -178,12 +183,12 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
             )}
 
             <div className="billing-summary-row" style={{ marginTop: 8 }}>
-              <span>已用 <strong className="billing-mono">{usd(q.used_micro_usd)}</strong></span>
-              <span>上限 <strong className="billing-mono">{usd(q.limit_micro_usd)}</strong></span>
+              <span>{t("drawer.used")} <strong className="billing-mono">{usd(q.used_micro_usd)}</strong></span>
+              <span>{t("drawer.limit")} <strong className="billing-mono">{usd(q.limit_micro_usd)}</strong></span>
             </div>
             {q.overage_micro_usd > 0 && (
               <p className="billing-note" style={{ color: "var(--error-color)" }}>
-                超额 {usd(q.overage_micro_usd)}
+                {t("common.overage", { amount: usd(q.overage_micro_usd) })}
               </p>
             )}
 
@@ -191,10 +196,10 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
               <code className="billing-mono" style={{ fontSize: 12 }}>{q.key_preview}</code>
               <div style={{ display: "flex", gap: 6 }}>
                 <button type="button" className="billing-button" onClick={copyKey}>
-                  {q.copyable ? "复制密钥" : "旧密钥不可复制"}
+                  {q.copyable ? t("drawer.copyKey") : t("drawer.legacyNotCopyable")}
                 </button>
                 <button type="button" className="billing-button" disabled={rotating} onClick={rotateKey}>
-                  {rotating ? "轮换中…" : "轮换密钥"}
+                  {rotating ? t("drawer.rotating") : t("drawer.rotateKey")}
                 </button>
               </div>
             </div>
@@ -204,69 +209,69 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
 
           <section className="billing-panel">
             <div className="billing-panel-header">
-              <h3>Token 用量</h3>
+              <h3>{t("drawer.tokenUsage")}</h3>
               <select
                 className="billing-input"
-                aria-label="Token 用量时间范围"
+                aria-label={t("drawer.usageRangeAria")}
                 value={hours}
                 onChange={(e) => setHours(Number(e.target.value))}
               >
                 {HOUR_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
+                  <option key={o.value} value={o.value}>{t(o.key)}</option>
                 ))}
               </select>
             </div>
             {usageErr ? (
               <div className="billing-error" role="alert">{usageErr}</div>
             ) : !usage ? (
-              <p className="billing-note">正在读取…</p>
+              <p className="billing-note">{t("common.loading")}</p>
             ) : series && series.total > 0 ? (
               <UsageHistogram item={series} range={usage} compact />
             ) : (
-              <p className="billing-note">此时间范围内暂无调用。</p>
+              <p className="billing-note">{t("drawer.noCalls")}</p>
             )}
           </section>
 
           <section className="billing-panel">
-            <h3 style={{ marginBottom: 8 }}>范围与重置</h3>
+            <h3 style={{ marginBottom: 8 }}>{t("drawer.scopeAndReset")}</h3>
             <div className="billing-summary-row">
-              <span className="billing-note">凭证档位</span>
-              <span>{q.credential_group || "全部可用凭证"}</span>
+              <span className="billing-note">{t("drawer.credentialGroup")}</span>
+              <span>{q.credential_group || t("drawer.allCredentials")}</span>
             </div>
             <div className="billing-summary-row">
-              <span className="billing-note">模型范围</span>
+              <span className="billing-note">{t("drawer.modelScope")}</span>
               <span>
-                {q.allowed_models?.length ? `仅允许 ${q.allowed_models.join(", ")}` : "全部模型"}
-                {q.blocked_models?.length ? `（禁用 ${q.blocked_models.join(", ")}）` : ""}
+                {q.allowed_models?.length ? t("drawer.onlyAllowed", { models: q.allowed_models.join(", ") }) : t("drawer.allModels")}
+                {q.blocked_models?.length ? t("drawer.blockedParen", { models: q.blocked_models.join(", ") }) : ""}
               </span>
             </div>
             {(q.allowed_accounts?.length || q.blocked_accounts?.length) ? (
               <div className="billing-summary-row">
-                <span className="billing-note">账号限制</span>
+                <span className="billing-note">{t("drawer.accountScope")}</span>
                 <span>
-                  {q.allowed_accounts?.length ? `允许 ${q.allowed_accounts.join(", ")}` : ""}
+                  {q.allowed_accounts?.length ? t("drawer.allowedPrefix", { items: q.allowed_accounts.join(", ") }) : ""}
                   {q.allowed_accounts?.length && q.blocked_accounts?.length ? " · " : ""}
-                  {q.blocked_accounts?.length ? `禁用 ${q.blocked_accounts.join(", ")}` : ""}
+                  {q.blocked_accounts?.length ? t("drawer.blockedPrefix", { items: q.blocked_accounts.join(", ") }) : ""}
                 </span>
               </div>
             ) : null}
             <div className="billing-summary-row">
-              <span className="billing-note">下次重置</span>
+              <span className="billing-note">{t("drawer.nextReset")}</span>
               <span className="billing-mono">{formatDateTime(q.resets_at)}</span>
             </div>
           </section>
 
           <section className="billing-panel">
-            <h3 style={{ marginBottom: 8 }}>本周模型费用</h3>
+            <h3 style={{ marginBottom: 8 }}>{t("drawer.weeklyModelCosts")}</h3>
             {!detail ? (
-              <p className="billing-note">正在读取…</p>
+              <p className="billing-note">{t("common.loading")}</p>
             ) : detail.model_costs.length === 0 ? (
-              <p className="billing-note">本周暂无模型消费记录。</p>
+              <p className="billing-note">{t("drawer.noModelCosts")}</p>
             ) : (
               detail.model_costs.map((m) => (
                 <div key={m.model} className="billing-summary-row">
                   <span style={{ overflowWrap: "anywhere" }}>
-                    {m.model} <span className="billing-note">· {formatNum(m.requests)} 次</span>
+                    {m.model} <span className="billing-note">· {t("common.requests", { count: formatNum(m.requests) })}</span>
                   </span>
                   <strong className="billing-mono">{usd(m.cost_micro_usd)}</strong>
                 </div>
@@ -276,7 +281,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
 
           <div className="billing-actions" style={{ marginTop: 4 }}>
             <button type="button" className="billing-button" onClick={() => dialogRef.current?.close()}>
-              关闭
+              {t("common.close")}
             </button>
             <button
               type="button"
@@ -287,7 +292,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
                 onEdit(target);
               }}
             >
-              调整额度与规则
+              {t("drawer.editQuotaRules")}
             </button>
           </div>
         </div>

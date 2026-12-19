@@ -113,10 +113,10 @@ func (a *App) registration() Registration {
 			Author:           "noroot777",
 			GitHubRepository: "https://github.com/noroot777/cpa-kaname",
 			ConfigFields: []ConfigField{
-				{Name: "enabled", Type: "boolean", Description: "启用或停用插件。"},
-				{Name: "state_file", Type: "string", Description: "密钥、周额度与用量时间序列状态文件路径。"},
-				{Name: "base_weekly_usd", Type: "number", Description: "首次启动时的 1x 默认周额度基准（美元）。"},
-				{Name: "global_weighted_round_robin", Type: "boolean", Description: "是否对所有可用凭证执行全局平滑加权轮询。"},
+				{Name: "enabled", Type: "boolean", Description: "Enable or disable the plugin."},
+				{Name: "state_file", Type: "string", Description: "Path to the JSON state file for tokens, weekly quotas, and usage time series."},
+				{Name: "base_weekly_usd", Type: "number", Description: "Default 1x weekly USD allowance on first start."},
+				{Name: "global_weighted_round_robin", Type: "boolean", Description: "Enable global smooth weighted round-robin across eligible upstream credentials."},
 			},
 		},
 		Capabilities: Capabilities{
@@ -233,7 +233,7 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		matched = append(matched, c)
 	}
 	if len(matched) == 0 {
-		return ErrorEnvelope("auth_not_found", "cpa-kaname: 当前令牌的凭证范围内没有可用账号", http.StatusServiceUnavailable), nil
+		return ErrorEnvelope("auth_not_found", "cpa-kaname: no usable upstream account matches token scope", http.StatusServiceUnavailable), nil
 	}
 
 	maxPriority := 0
@@ -253,7 +253,7 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		}
 	}
 	if len(weighted) == 0 {
-		return ErrorEnvelope("auth_not_found", "cpa-kaname: 匹配的凭证均无正权重", http.StatusServiceUnavailable), nil
+		return ErrorEnvelope("auth_not_found", "cpa-kaname: matched credentials have non-positive weight", http.StatusServiceUnavailable), nil
 	}
 
 	picked := a.pickSmoothWeighted(req, group, maxPriority, weighted)
@@ -321,7 +321,7 @@ func (a *App) managementRegistration() ManagementRegistrationResponse {
 			{Method: http.MethodPost, Path: base + "/import-legacy", Description: "Import keys and usage from cpa-key-policy-state.json."},
 		},
 		Resources: []ResourceRoute{
-			{Path: web.IndexPath, Menu: "令牌与额度", Description: "令牌、周额度、用量分析与模型计价管理界面"},
+			{Path: web.IndexPath, Menu: "Kaname", Description: "Token quota, usage analytics, and model pricing console."},
 		},
 	}
 }
@@ -387,11 +387,11 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 func (a *App) handlePersonalUsage(headers http.Header, query url.Values) ManagementResponse {
 	secret := store.ExtractAPIKey(headers, nil)
 	if secret == "" {
-		return jsonErr(http.StatusUnauthorized, "unauthorized", "请在 Authorization 请求头中提供有效的令牌 Key")
+		return jsonErr(http.StatusUnauthorized, "unauthorized", "missing valid token key in Authorization header")
 	}
 	detail, tokID, err := a.store.PersonalDetailBySecret(secret)
 	if err != nil {
-		return jsonErr(http.StatusUnauthorized, "invalid_key", "令牌 Key 无效或不存在")
+		return jsonErr(http.StatusUnauthorized, "invalid_key", "invalid or unknown token key")
 	}
 	hours := int64(2)
 	if query != nil {

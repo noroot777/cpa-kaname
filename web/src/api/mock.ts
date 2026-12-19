@@ -12,6 +12,7 @@ import type {
 } from "../types";
 import type { CreateTokenPayload, UpdateTokenPayload } from "./client";
 import { quotaLimit } from "../lib/format";
+import { translate } from "../i18n";
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const weekStart = () => {
@@ -280,7 +281,7 @@ export const mockApi = {
 
   async updateToken(payload: UpdateTokenPayload): Promise<{ token: QuotaView }> {
     const idx = mockTokens.findIndex((t) => t.token_id === payload.id);
-    if (idx < 0) throw new Error("令牌不存在");
+    if (idx < 0) throw new Error(translate("error.tokenNotFound"));
     const cur = mockTokens[idx];
     const next = recalc({
       ...cur,
@@ -308,7 +309,7 @@ export const mockApi = {
   async rotateToken(id: string): Promise<{ token: QuotaView; plain_key: string }> {
     const plain = `cpa_rot_${Math.random().toString(36).slice(2, 16)}`;
     const idx = mockTokens.findIndex((t) => t.token_id === id);
-    if (idx < 0) throw new Error("令牌不存在");
+    if (idx < 0) throw new Error(translate("error.tokenNotFound"));
     const next = {
       ...mockTokens[idx],
       plain_key: plain,
@@ -322,7 +323,7 @@ export const mockApi = {
 
   async tokenDetail(id: string): Promise<TokenDetailView> {
     const tok = mockTokens.find((t) => t.token_id === id);
-    if (!tok) throw new Error("令牌不存在");
+    if (!tok) throw new Error(translate("error.tokenNotFound"));
     return {
       quota: recalc(tok),
       model_costs: [
@@ -393,7 +394,7 @@ export const mockApi = {
       skipped_keys: 0,
       imported_aliases: 0,
       detected_group: "pro",
-      notes: ["已保留原密钥哈希，现有 cpa_... 密钥可直接继续鉴权；成员下次调用后将自动同步明文，或可对单个令牌执行轮换。"],
+      notes: [translate("settings.migrateHint")],
     };
   },
 
@@ -413,7 +414,7 @@ export const mockApi = {
 
   async personalUsage(apiKey: string, hours: number): Promise<PersonalUsageResponse> {
     const found = mockTokens.find((t) => t.plain_key === apiKey.trim()) || mockTokens[0];
-    if (!apiKey.trim()) throw new Error("请输入令牌 Key");
+    if (!apiKey.trim()) throw new Error(translate("error.enterTokenKey"));
     const end = nowSec();
     const [detail, activity] = await Promise.all([
       mockApi.tokenDetail(found.token_id),

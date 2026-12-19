@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { bootstrapFromPanel, clearSession, isAuthed, subscribe } from "./store/session";
 import { isEmbedded } from "./store/panelAuth";
 import { applyTheme, type AppliedTheme } from "./store/themeSync";
+import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n } from "./i18n";
 import TokensView from "./components/TokensView";
 import UsageOverview from "./components/UsageOverview";
 import SettingsView from "./components/SettingsView";
@@ -29,6 +30,7 @@ export default function App() {
   const [view, setView] = useState<RouteView>(resolveRouteFromLocation);
   const [toastMsg, setToastMsg] = useState("");
   const [theme, setTheme] = useState<AppliedTheme>("light");
+  const { locale, setLocale, t } = useI18n();
 
   const authed = isAuthed();
   const embedded = isEmbedded();
@@ -58,8 +60,8 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMsg) return;
-    const t = window.setTimeout(() => setToastMsg(""), 2600);
-    return () => window.clearTimeout(t);
+    const timer = window.setTimeout(() => setToastMsg(""), 2600);
+    return () => window.clearTimeout(timer);
   }, [toastMsg]);
 
   const navigate = useCallback((next: AdminTab) => {
@@ -94,7 +96,7 @@ export default function App() {
     if (!bootstrapped) {
       return (
         <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
-          <p className="billing-note">正在连接 CPA 管理面板…</p>
+          <p className="billing-note">{t("app.connecting")}</p>
         </div>
       );
     }
@@ -105,33 +107,45 @@ export default function App() {
     <div className="app-shell">
       <header className="app-topbar">
         <div className="app-topbar-inner">
-          <nav className="app-nav-tabs" aria-label="主导航">
+          <nav className="app-nav-tabs" aria-label={t("nav.ariaLabel")}>
             <button type="button" className="app-nav-tab" aria-pressed={view === "tokens"} onClick={() => navigate("tokens")}>
-              令牌与额度
+              {t("nav.tokens")}
             </button>
             <button type="button" className="app-nav-tab" aria-pressed={view === "usage"} onClick={() => navigate("usage")}>
-              用量概览
+              {t("nav.usage")}
             </button>
             <button type="button" className="app-nav-tab" aria-pressed={view === "settings"} onClick={() => navigate("settings")}>
-              计费设置
+              {t("nav.settings")}
             </button>
           </nav>
 
           {!embedded && (
             <div className="app-topbar-right">
-              <div className="console-segmented" role="group" aria-label="主题预览">
+              <div className="console-segmented" role="group" aria-label={t("nav.langAria")}>
+                {SUPPORTED_LOCALES.map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    aria-pressed={locale === loc}
+                    onClick={() => setLocale(loc, true)}
+                  >
+                    {LOCALE_LABELS[loc]}
+                  </button>
+                ))}
+              </div>
+              <div className="console-segmented" role="group" aria-label={t("nav.themeAria")}>
                 <button type="button" aria-pressed={theme === "light"} onClick={() => switchTheme("light")}>
-                  暖纸
+                  {t("nav.themeLight")}
                 </button>
                 <button type="button" aria-pressed={theme === "white"} onClick={() => switchTheme("white")}>
-                  纯白
+                  {t("nav.themeWhite")}
                 </button>
                 <button type="button" aria-pressed={theme === "dark"} onClick={() => switchTheme("dark")}>
-                  深色
+                  {t("nav.themeDark")}
                 </button>
               </div>
               <button type="button" className="billing-button" onClick={() => clearSession()}>
-                退出
+                {t("nav.logout")}
               </button>
             </div>
           )}

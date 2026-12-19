@@ -262,7 +262,7 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 		return LegacyImportResult{}, err
 	}
 	if result.ImportedKeys > 0 {
-		result.Notes = append(result.Notes, "已保留原密钥哈希，现有 cpa_... 密钥可直接继续鉴权；如需一键复制明文，可对单个令牌执行轮换。")
+		result.Notes = append(result.Notes, "Original key hashes preserved so existing cpa_... keys keep authenticating; plaintext backfills on next request or via key rotation.")
 	}
 	return result, nil
 }

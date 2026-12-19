@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import type { KeyUsageSeries, TimeBucket, UsageReportResponse } from "../types";
 import { formatCompact, formatDateTime, formatNum, tokenTotal, usd } from "../lib/format";
+import { useT, type MessageKey } from "../i18n";
 
 interface Props {
   item: KeyUsageSeries;
@@ -15,14 +16,15 @@ interface Slot {
   height: number;
 }
 
-const TOKEN_FIELDS = [
-  { key: "input_tokens" as const, label: "普通输入", cls: "tone-in" },
-  { key: "output_tokens" as const, label: "输出", cls: "tone-out" },
-  { key: "cache_read_tokens" as const, label: "缓存读取", cls: "tone-cache-r" },
-  { key: "cache_write_tokens" as const, label: "缓存写入", cls: "tone-cache-w" },
+const TOKEN_FIELDS: { key: "input_tokens" | "output_tokens" | "cache_read_tokens" | "cache_write_tokens"; labelKey: MessageKey; cls: string }[] = [
+  { key: "input_tokens", labelKey: "usage.statInput", cls: "tone-in" },
+  { key: "output_tokens", labelKey: "usage.statOutput", cls: "tone-out" },
+  { key: "cache_read_tokens", labelKey: "usage.statCacheRead", cls: "tone-cache-r" },
+  { key: "cache_write_tokens", labelKey: "usage.statCacheWrite", cls: "tone-cache-w" },
 ];
 
 export default function UsageHistogram({ item, range, compact = false, maxKeyTokens }: Props) {
+  const t = useT();
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const totalTok = tokenTotal(item);
   const successRate = item.total > 0 ? ((item.success / item.total) * 100).toFixed(1) : "0.0";
@@ -80,13 +82,17 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
       <div style={{ display: "grid", gap: 10, alignContent: "start" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div style={{ minWidth: 0 }}>
-            {!compact && <div style={{ fontWeight: 600, fontSize: 13 }}>{item.token_name || `令牌 #${item.seq_id}`}</div>}
+            {!compact && (
+              <div style={{ fontWeight: 600, fontSize: 13 }}>
+                {item.token_name || t("usage.tokenFallback", { id: item.seq_id })}
+              </div>
+            )}
             <div className="billing-note">
-              #{item.seq_id} · 成功率 {successRate}% · {usd(item.cost_micro_usd)}
+              #{item.seq_id} · {t("usage.successRate", { rate: successRate })} · {usd(item.cost_micro_usd)}
             </div>
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 11, fontWeight: 600 }}>
-            <span className="billing-badge billing-mono">{formatNum(item.total)} 次</span>
+            <span className="billing-badge billing-mono">{t("common.requests", { count: formatNum(item.total) })}</span>
             <span
               className="billing-badge billing-mono"
               style={{ background: "var(--text-primary)", color: "var(--bg-secondary)", borderColor: "transparent" }}
@@ -106,7 +112,7 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
         <dl className="usage-dl">
           {TOKEN_FIELDS.map((f) => (
             <div key={f.key}>
-              <dt>{f.label}</dt>
+              <dt>{t(f.labelKey)}</dt>
               <dd className={f.cls} title={`${formatNum(item[f.key])} Token`}>
                 {formatCompact(item[f.key])}
               </dd>
@@ -117,11 +123,11 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
 
       <div style={{ position: "relative", minWidth: 0 }} onMouseLeave={() => setActiveIndex(null)}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, fontSize: 11, color: "var(--text-secondary)" }}>
-          <span style={{ fontWeight: 500 }}>请求时间分布</span>
+          <span style={{ fontWeight: 500 }}>{t("usage.distribution")}</span>
           {hasFailures && (
             <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
               <i style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--viz-failure)", display: "inline-block" }} />
-              失败
+              {t("usage.failed")}
             </span>
           )}
         </div>
@@ -129,7 +135,7 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
           className="hist-box"
           role="group"
           tabIndex={0}
-          aria-label="使用左右方向键查看各时段用量"
+          aria-label={t("usage.keyboardAria")}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") {
               e.preventDefault();
@@ -166,23 +172,23 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
             <div style={{ opacity: 0.75 }}>{formatDateTime(active.startTs)}</div>
             {active.bucket ? (
               <dl>
-                <dt>调用</dt>
-                <dd>{formatNum(active.bucket.total)} 次</dd>
+                <dt>{t("usage.tooltipCalls")}</dt>
+                <dd>{t("common.requests", { count: formatNum(active.bucket.total) })}</dd>
                 {(active.bucket.failed ?? 0) > 0 && (
                   <>
-                    <dt>失败</dt>
-                    <dd style={{ color: "#f87171" }}>{formatNum(active.bucket.failed)} 次</dd>
+                    <dt>{t("usage.tooltipFailed")}</dt>
+                    <dd style={{ color: "#f87171" }}>{t("common.requests", { count: formatNum(active.bucket.failed) })}</dd>
                   </>
                 )}
-                <dt>费用</dt>
+                <dt>{t("usage.tooltipCost")}</dt>
                 <dd>{usd(active.bucket.cost_micro_usd, 4)}</dd>
-                <dt>输入 / 输出</dt>
+                <dt>{t("usage.tooltipIO")}</dt>
                 <dd>{formatCompact(active.bucket.input_tokens)} / {formatCompact(active.bucket.output_tokens)}</dd>
-                <dt>缓存读</dt>
+                <dt>{t("usage.tooltipCacheRead")}</dt>
                 <dd>{formatCompact(active.bucket.cache_read_tokens)}</dd>
               </dl>
             ) : (
-              <div style={{ marginTop: 4 }}>此时段无调用</div>
+              <div style={{ marginTop: 4 }}>{t("usage.tooltipEmpty")}</div>
             )}
           </div>
         )}
@@ -190,7 +196,7 @@ export default function UsageHistogram({ item, range, compact = false, maxKeyTok
 
       {item.models.length > 0 && (
         <div style={{ display: "grid", gap: 8, alignContent: "start", minWidth: 0 }}>
-          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text-secondary)" }}>模型拆分</div>
+          <div style={{ fontSize: 11, fontWeight: 500, color: "var(--text-secondary)" }}>{t("usage.modelSplit")}</div>
           {(compact ? item.models : item.models.slice(0, 4)).map((m) => {
             const mt = tokenTotal(m);
             const pct = (mt / Math.max(1, totalTok)) * 100;

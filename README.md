@@ -15,7 +15,7 @@ A downstream API key, weekly quota, and real-time token usage management plugin 
   ```text
   https://<your-cpa-host>/v0/resource/plugins/cpa-kaname/index.html?view=my-usage
   ```
-- **Seamless CPA Panel Integration**: Automatically reuses the CPA Management Center's saved management key (`enc::v2::` and `enc::v1::`), syncs panel theme (`light` / `white` / `dark`), and supports subpath reverse proxies.
+- **Seamless CPA Panel Integration**: Automatically reuses the CPA Management Center's saved management key (`enc::v2::` and `enc::v1::`), syncs panel theme (`light` / `white` / `dark`) and language (`zh-CN` / `zh-TW` / `en` / `ru`), and supports subpath reverse proxies.
 - **One-Click Migration from `cpa-key-policy`**: Import existing `cpa-key-policy-state.json` preserving SHA-256 key hashes (zero client key rotation required; plaintext keys automatically backfill on next authenticated request so they become copyable).
 
 ## Installation

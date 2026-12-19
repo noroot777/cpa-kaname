@@ -340,16 +340,16 @@ func MatchesModelPattern(model, pattern string) bool {
 func FormatScopeSummary(t TokenRecord) string {
 	parts := make([]string, 0, 3)
 	if len(t.AllowedModels) > 0 {
-		parts = append(parts, fmt.Sprintf("%d 模型", len(t.AllowedModels)))
+		parts = append(parts, fmt.Sprintf("%d models", len(t.AllowedModels)))
 	}
 	if t.CredentialGroup != "" {
 		parts = append(parts, t.CredentialGroup)
 	}
 	if len(t.AllowedAccounts) > 0 {
-		parts = append(parts, fmt.Sprintf("%d 账号", len(t.AllowedAccounts)))
+		parts = append(parts, fmt.Sprintf("%d accounts", len(t.AllowedAccounts)))
 	}
 	if len(parts) == 0 {
-		return "全部"
+		return "all"
 	}
 	return strings.Join(parts, " · ")
 }

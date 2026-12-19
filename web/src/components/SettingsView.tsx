@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { BillingSettings, LegacyImportResult, ModelPrice, QuotaView } from "../types";
 import { dashboardApi } from "../api/client";
 import { decimalUnits, multiple, quotaLimit, usd } from "../lib/format";
+import { useT } from "../i18n";
 
 interface Props {
   toast: (msg: string) => void;
@@ -20,6 +21,7 @@ function emptyPrice(): ModelPrice {
 }
 
 export default function SettingsView({ toast }: Props) {
+  const t = useT();
   const [settings, setSettings] = useState<BillingSettings | null>(null);
   const [tokens, setTokens] = useState<QuotaView[]>([]);
   const [baseStr, setBaseStr] = useState("50");
@@ -48,11 +50,11 @@ export default function SettingsView({ toast }: Props) {
       setTokens(snap.data);
       setError("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "读取设置失败");
+      setError(e instanceof Error ? e.message : t("settings.loadFailed"));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void load();
@@ -85,9 +87,9 @@ export default function SettingsView({ toast }: Props) {
       setSettings(saved);
       const snap = await dashboardApi.listTokens();
       setTokens(snap.data);
-      toast("周额度基准与调度规则已生效");
+      toast(t("settings.toastQuotaSaved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存失败");
+      setError(err instanceof Error ? err.message : t("common.saveFailed"));
     } finally {
       setSaving(false);
     }
@@ -108,9 +110,9 @@ export default function SettingsView({ toast }: Props) {
       );
       setSettings(saved);
       setModels(JSON.parse(JSON.stringify(saved.models || [])) as ModelPrice[]);
-      toast("模型计价表已保存，后续请求按新单价计费");
+      toast(t("settings.toastPricesSaved"));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "保存模型价表失败");
+      setError(err instanceof Error ? err.message : t("settings.savePricesFailed"));
     } finally {
       setSaving(false);
     }
@@ -130,9 +132,9 @@ export default function SettingsView({ toast }: Props) {
       setImportRes(res);
       const snap = await dashboardApi.listTokens();
       setTokens(snap.data);
-      toast(`已导入 ${res.imported_keys} 个令牌`);
+      toast(t("settings.toastImported", { count: res.imported_keys }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "导入失败");
+      setError(err instanceof Error ? err.message : t("settings.migrateFailed"));
     } finally {
       setImporting(false);
     }
@@ -145,22 +147,22 @@ export default function SettingsView({ toast }: Props) {
   return (
     <div className="billing-page">
       <div className="billing-heading">
-        <h1>计费与调度设置</h1>
+        <h1>{t("settings.title")}</h1>
         <button type="button" className="billing-button" disabled={saving} onClick={load}>
-          重新读取
+          {t("settings.reload")}
         </button>
       </div>
 
       {error && <div className="billing-error" role="alert">{error}</div>}
       {loading && !settings ? (
-        <div className="billing-panel"><p className="billing-empty">正在读取配置…</p></div>
+        <div className="billing-panel"><p className="billing-empty">{t("settings.loadingConfig")}</p></div>
       ) : settings ? (
         <>
           <div className="billing-two-columns">
             <form className="billing-panel" onSubmit={saveQuotaAndSchedule}>
-              <h2>每周额度基准</h2>
+              <h2>{t("settings.weeklyBaseTitle")}</h2>
               <label className="billing-field">
-                1x 对应的美元额度 / 周
+                {t("settings.baseField")}
                 <input
                   className="billing-input billing-mono"
                   style={{ fontSize: 22, fontWeight: 650, maxWidth: 220, minHeight: 46 }}
@@ -179,20 +181,20 @@ export default function SettingsView({ toast }: Props) {
                   <table className="billing-table">
                     <thead>
                       <tr>
-                        <th>人员</th>
-                        <th>倍数</th>
-                        <th>新周额度</th>
-                        <th>新剩余</th>
+                        <th>{t("settings.colUser")}</th>
+                        <th>{t("settings.colMult")}</th>
+                        <th>{t("settings.colNewLimit")}</th>
+                        <th>{t("settings.colNewRemaining")}</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {tokens.map((t) => {
-                        const lim = baseMicroUsd ? quotaLimit(baseMicroUsd, t.multiplier_units) : null;
-                        const rem = lim === null ? null : Math.max(0, lim - t.used_micro_usd);
+                      {tokens.map((tok) => {
+                        const lim = baseMicroUsd ? quotaLimit(baseMicroUsd, tok.multiplier_units) : null;
+                        const rem = lim === null ? null : Math.max(0, lim - tok.used_micro_usd);
                         return (
-                          <tr key={t.token_id}>
-                            <td>{t.name}</td>
-                            <td className="billing-mono">{multiple(t.multiplier_units)}</td>
+                          <tr key={tok.token_id}>
+                            <td>{tok.name}</td>
+                            <td className="billing-mono">{multiple(tok.multiplier_units)}</td>
                             <td className="billing-mono">{usd(lim)}</td>
                             <td className="billing-mono">{usd(rem)}</td>
                           </tr>
@@ -205,31 +207,31 @@ export default function SettingsView({ toast }: Props) {
 
               <div className="billing-actions">
                 <button type="submit" className="billing-button primary" disabled={saving || !baseMicroUsd}>
-                  应用额度调整
+                  {t("settings.applyQuota")}
                 </button>
               </div>
             </form>
 
             <form className="billing-panel" onSubmit={saveQuotaAndSchedule}>
-              <h2>周期与默认调度</h2>
+              <h2>{t("settings.scheduleTitle")}</h2>
               <div className="billing-summary-row">
-                <span className="billing-note">统一重置</span>
-                <strong>每周一 00:00</strong>
+                <span className="billing-note">{t("settings.resetCycle")}</span>
+                <strong>{t("settings.resetValue")}</strong>
               </div>
               <div className="billing-summary-row">
-                <span className="billing-note">时区</span>
+                <span className="billing-note">{t("settings.timezone")}</span>
                 <strong>Asia/Shanghai</strong>
               </div>
               <div className="billing-summary-row">
-                <span className="billing-note">新令牌默认</span>
-                <strong>1x（0x 为不限额）</strong>
+                <span className="billing-note">{t("settings.defaultMult")}</span>
+                <strong>{t("settings.defaultMultValue")}</strong>
               </div>
 
               <label className="billing-field" style={{ marginTop: 14 }}>
-                新令牌默认凭证档位
+                {t("settings.defaultGroup")}
                 <input
                   className="billing-input"
-                  placeholder="留空不限（例如 pro）"
+                  placeholder={t("settings.defaultGroupPlaceholder")}
                   value={defaultGroup}
                   onChange={(e) => setDefaultGroup(e.target.value)}
                 />
@@ -241,12 +243,12 @@ export default function SettingsView({ toast }: Props) {
                   checked={globalWRR}
                   onChange={(e) => setGlobalWRR(e.target.checked)}
                 />
-                全局平滑加权轮询
+                {t("settings.globalWrr")}
               </label>
 
               <div className="billing-actions">
                 <button type="submit" className="billing-button primary" disabled={saving || !baseMicroUsd}>
-                  保存调度设置
+                  {t("settings.saveSchedule")}
                 </button>
               </div>
             </form>
@@ -255,15 +257,15 @@ export default function SettingsView({ toast }: Props) {
           <form className="billing-panel" onSubmit={savePrices}>
             <div className="billing-panel-header">
               <div>
-                <h2 style={{ margin: 0 }}>模型计价表</h2>
-                <p className="billing-note">支持精确 ID、去日期匹配及前缀通配符（如 gpt-5*）；单价为每百万 Token 美元。</p>
+                <h2 style={{ margin: 0 }}>{t("settings.pricingTitle")}</h2>
+                <p className="billing-note">{t("settings.pricingNote")}</p>
               </div>
               <button
                 type="button"
                 className="billing-button"
                 onClick={() => setModels((prev) => [...prev, emptyPrice()])}
               >
-                ＋ 添加模型
+                {t("settings.addModel")}
               </button>
             </div>
 
@@ -271,13 +273,13 @@ export default function SettingsView({ toast }: Props) {
               <table className="billing-table">
                 <thead>
                   <tr>
-                    <th style={{ minWidth: 180 }}>模型规则</th>
-                    <th style={{ width: 110 }}>方式</th>
-                    <th style={{ width: 105 }}>普通输入</th>
-                    <th style={{ width: 105 }}>输出</th>
-                    <th style={{ width: 105 }}>缓存读取</th>
-                    <th style={{ width: 105 }}>缓存写入</th>
-                    <th style={{ width: 100 }}>按次 USD</th>
+                    <th style={{ minWidth: 180 }}>{t("settings.colModelRule")}</th>
+                    <th style={{ width: 110 }}>{t("settings.colBillingMode")}</th>
+                    <th style={{ width: 105 }}>{t("usage.statInput")}</th>
+                    <th style={{ width: 105 }}>{t("usage.statOutput")}</th>
+                    <th style={{ width: 105 }}>{t("usage.statCacheRead")}</th>
+                    <th style={{ width: 105 }}>{t("usage.statCacheWrite")}</th>
+                    <th style={{ width: 100 }}>{t("settings.colPerCallUsd")}</th>
                     <th style={{ width: 64 }}></th>
                   </tr>
                 </thead>
@@ -288,7 +290,7 @@ export default function SettingsView({ toast }: Props) {
                         <input
                           className="billing-input billing-mono"
                           required
-                          placeholder="gpt-5* 或 claude-sonnet*"
+                          placeholder={t("settings.modelPlaceholder")}
                           value={m.model}
                           onChange={(e) => updatePrice(idx, { model: e.target.value })}
                         />
@@ -299,8 +301,8 @@ export default function SettingsView({ toast }: Props) {
                           value={m.billing_mode || "tokens"}
                           onChange={(e) => updatePrice(idx, { billing_mode: e.target.value as "tokens" | "per_call" })}
                         >
-                          <option value="tokens">按 Token</option>
-                          <option value="per_call">按次</option>
+                          <option value="tokens">{t("settings.modeTokens")}</option>
+                          <option value="per_call">{t("settings.modePerCall")}</option>
                         </select>
                       </td>
                       <td>
@@ -364,7 +366,7 @@ export default function SettingsView({ toast }: Props) {
                           className="billing-button text danger-text"
                           onClick={() => setModels((prev) => prev.filter((_, i) => i !== idx))}
                         >
-                          移除
+                          {t("common.remove")}
                         </button>
                       </td>
                     </tr>
@@ -375,21 +377,19 @@ export default function SettingsView({ toast }: Props) {
 
             <div className="billing-actions">
               <span className="billing-note" style={{ marginRight: "auto" }}>
-                配置版本 v{settings.revision}
+                {t("settings.revision", { rev: settings.revision })}
               </span>
               <button type="submit" className="billing-button primary" disabled={saving}>
-                保存模型价表
+                {t("settings.savePrices")}
               </button>
             </div>
           </form>
 
           <form className="billing-panel" onSubmit={runImport}>
-            <h2>从 cpa-key-policy 迁移现有密钥</h2>
-            <p className="billing-note">
-              无损导入原状态文件中的密钥哈希与启用状态，现有客户端的 cpa_… 密钥无需更换即可继续鉴权。
-            </p>
+            <h2>{t("settings.migrateTitle")}</h2>
+            <p className="billing-note">{t("settings.migrateNote")}</p>
             <label className="billing-field">
-              容器内旧状态文件路径
+              {t("settings.migratePath")}
               <input
                 className="billing-input billing-mono"
                 value={legacyPath}
@@ -397,7 +397,7 @@ export default function SettingsView({ toast }: Props) {
               />
             </label>
             <label className="billing-field">
-              或直接粘贴 cpa-key-policy-state.json 内容（填写此项时优先使用）
+              {t("settings.migrateJson")}
               <textarea
                 className="billing-textarea"
                 rows={4}
@@ -408,14 +408,19 @@ export default function SettingsView({ toast }: Props) {
             </label>
             {importRes && (
               <div className="billing-callout">
-                已导入 <strong>{importRes.imported_keys}</strong> 个令牌（跳过 {importRes.skipped_keys} 个）
-                {importRes.detected_group ? ` · 自动识别凭证档位：${importRes.detected_group}` : ""}
-                {importRes.notes?.length ? ` · ${importRes.notes.join(" ")}` : ""}
+                {t("settings.migrateSummary", {
+                  imported: importRes.imported_keys,
+                  skipped: importRes.skipped_keys,
+                })}
+                {importRes.detected_group
+                  ? ` · ${t("settings.migrateDetectedGroup", { group: importRes.detected_group })}`
+                  : ""}
+                {importRes.imported_keys > 0 ? ` · ${t("settings.migrateHint")}` : ""}
               </div>
             )}
             <div className="billing-actions">
               <button type="submit" className="billing-button primary" disabled={importing}>
-                {importing ? "导入中…" : "一键导入"}
+                {importing ? t("settings.migrating") : t("settings.migrateBtn")}
               </button>
             </div>
           </form>

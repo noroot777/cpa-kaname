@@ -1,4 +1,5 @@
 import { deobfuscateData, detectCpaBaseUrl, obfuscateDataV2, readPanelAuth } from "./panelAuth";
+import { translate } from "../i18n";
 
 export interface Session {
   baseUrl: string;
@@ -88,13 +89,17 @@ function emit(): void {
 export async function verifySession(): Promise<Session> {
   if (IS_MOCK && current) return current;
   const s = current;
-  if (!s) throw new Error("未登录");
+  if (!s) throw new Error(translate("error.notLoggedIn"));
   const res = await fetch(`${s.baseUrl}/v0/management/plugins/cpa-kaname/status`, {
     headers: { Authorization: `Bearer ${s.secretKey}` },
     cache: "no-store",
   });
   if (!res.ok) {
-    throw new Error(res.status === 401 ? "管理密钥无效" : `连接失败 (${res.status})`);
+    throw new Error(
+      res.status === 401
+        ? translate("error.invalidManagementKey")
+        : translate("error.connectFailed", { status: res.status }),
+    );
   }
   return s;
 }
