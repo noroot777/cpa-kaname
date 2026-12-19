@@ -300,9 +300,10 @@ func resolveStatePathWith(raw string, env pathResolveEnv) (string, error) {
 	return cur, nil
 }
 
-// isSameStateFile reports whether two state paths refer to the same canonical storage
-// location (covering symlinks, mixed separators, unclean segments, and true case-insensitive
-// volume aliases without conflating distinct directory entries / hard links).
+// isSameStateFile reports whether two state paths refer to the same canonical directory
+// entry (covering symlinks, mixed separators, unclean segments, case-insensitive aliases,
+// Unicode NFC/NFD equivalents, and OS short names, without conflating distinct hard-linked
+// directory entries that atomic rename would split).
 func isSameStateFile(a, b string) bool {
 	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
 		return false
@@ -328,24 +329,32 @@ func isSameStateFile(a, b string) bool {
 	if baseA == baseB {
 		return true
 	}
-	if strings.EqualFold(baseA, baseB) {
-		fiA, errFA := os.Stat(ca)
-		fiB, errFB := os.Stat(cb)
-		if errFA == nil && errFB == nil && os.SameFile(fiA, fiB) {
-			// Verify only a single directory entry matches case-insensitively so two
-			// distinct-cased hard links on a case-sensitive volume are NOT conflated.
-			entries, err := os.ReadDir(dirPathA)
-			if err != nil {
+	fiA, errFA := os.Lstat(ca)
+	fiB, errFB := os.Lstat(cb)
+	if errFA != nil || errFB != nil || !os.SameFile(fiA, fiB) {
+		return false
+	}
+	// Rely on host filesystem directory-entry truth rather than string heuristics:
+	// if exactly one non-symlink directory entry in this directory references fiA's inode,
+	// both spellings MUST alias that single directory entry (case-insensitivity, Unicode
+	// NFC/NFD normalization, Windows 8.3 short names, etc.). If >= 2 directory entries
+	// share the inode, they are distinct hard links that atomic rename would unlink apart.
+	entries, err := os.ReadDir(dirPathA)
+	if err != nil {
+		return false
+	}
+	sameInodeEntries := 0
+	for _, ent := range entries {
+		entInfo, err := os.Lstat(filepath.Join(dirPathA, ent.Name()))
+		if err != nil {
+			continue
+		}
+		if os.SameFile(entInfo, fiA) {
+			sameInodeEntries++
+			if sameInodeEntries > 1 {
 				return false
 			}
-			matches := 0
-			for _, ent := range entries {
-				if strings.EqualFold(ent.Name(), baseA) {
-					matches++
-				}
-			}
-			return matches == 1
 		}
 	}
-	return false
+	return sameInodeEntries == 1
 }

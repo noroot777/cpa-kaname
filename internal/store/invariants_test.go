@@ -464,3 +464,77 @@ func TestResolveStatePathWindowsSeparatorEquivalence(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigureFilesystemEquivalentFilenamesPreserveUnflushedUsage(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 17, 0, 0, 0, loc)
+	dir := t.TempDir()
+
+	// NFC ("caf\u00e9.json") vs NFD ("cafe\u0301.json"): visually identical, strings.EqualFold == false.
+	nfcPath := filepath.Join(dir, "caf\u00e9.json")
+	nfdPath := filepath.Join(dir, "cafe\u0301.json")
+
+	st := NewStore()
+	st.SetClock(func() time.Time { return now })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: nfcPath}); err != nil {
+		t.Fatalf("configure NFC: %v", err)
+	}
+	mult := DefaultMultiplierUnits
+	created, _, err := st.CreateToken(CreateTokenInput{Name: "Alice", MultiplierUnits: &mult})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// Add an extra symlink in the same directory pointing to the state file to verify
+	// Lstat directory-entry counting is not fooled by same-directory symlinks.
+	sameDirSymlink := filepath.Join(dir, "alias-link.json")
+	if err := os.Symlink(nfcPath, sameDirSymlink); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	// Record $10 unflushed usage (gpt-4.1 = $2/1M input => 5,000,000 tokens).
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 5_000_000})
+
+	// If the host filesystem treats NFC/NFD as the same file (e.g. macOS APFS/HFS+),
+	// reconfiguring with the NFD spelling MUST preserve the unflushed $10.
+	fiNFC, errNFC := os.Lstat(nfcPath)
+	fiNFD, errNFD := os.Lstat(nfdPath)
+	if errNFC == nil && errNFD == nil && os.SameFile(fiNFC, fiNFD) {
+		if !isSameStateFile(nfcPath, nfdPath) {
+			t.Fatalf("expected isSameStateFile(NFC, NFD) == true on normalizing host volume")
+		}
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: nfdPath}); err != nil {
+			t.Fatalf("configure NFD alias: %v", err)
+		}
+		detail, err := st.TokenDetail(created.TokenID)
+		if err != nil {
+			t.Fatalf("detail after NFD reconfigure: %v", err)
+		}
+		if detail.Quota.UsedMicroUSD != 10_000_000 {
+			t.Fatalf("NFD alias dropped unflushed usage: expected $10, got %d", detail.Quota.UsedMicroUSD)
+		}
+
+		// Record $2 more (1,000,000 tokens), PersistNow, reload from NFC spelling -> must be $12!
+		st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 1_000_000})
+		if err := st.PersistNow(); err != nil {
+			t.Fatalf("persist: %v", err)
+		}
+		reloaded := NewStore()
+		reloaded.SetClock(func() time.Time { return now })
+		if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: nfcPath}); err != nil {
+			t.Fatalf("reload NFC: %v", err)
+		}
+		detailReload, _ := reloaded.TokenDetail(created.TokenID)
+		if detailReload.Quota.UsedMicroUSD != 12_000_000 {
+			t.Fatalf("reloaded NFC quota expected $12, got %d", detailReload.Quota.UsedMicroUSD)
+		}
+	}
+
+	// Distinct hard-linked directory entry in the same directory MUST NOT be classified as same file.
+	hardLinkPath := filepath.Join(dir, "hardlink-copy.json")
+	if err := os.Link(nfcPath, hardLinkPath); err == nil {
+		if isSameStateFile(nfcPath, hardLinkPath) {
+			t.Fatalf("expected distinct hard-linked directory entries to have isSameStateFile == false")
+		}
+	}
+}
