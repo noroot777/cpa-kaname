@@ -219,7 +219,7 @@ const zhTW: Record<MessageKey, string> = {
   "usage.migratedCostTag": "另含按週彙總 {{amount}}",
   "usage.sourceLegacy": "舊版遷移",
   "usage.sourceUnattributed": "升級前帳本（來源未知）",
-  "usage.overlapUncertain": "舊歸檔待核對（可能與同週即時桶 {cost} 重疊）",
+  "usage.overlapUncertain": "舊歸檔待核對（可能與同週即時桶 {{cost}} 重疊）",
   "usage.overlapUncertainHeader": "含待核對舊歸檔",
   "usage.colSourceWeek": "來源 / 週起始",
 

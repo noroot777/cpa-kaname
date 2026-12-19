@@ -219,7 +219,7 @@ const en: Record<MessageKey, string> = {
   "usage.migratedCostTag": "+ weekly summary {{amount}}",
   "usage.sourceLegacy": "Migrated",
   "usage.sourceUnattributed": "Pre-upgrade (unknown source)",
-  "usage.overlapUncertain": "Needs review (may overlap {cost} in same-week live buckets)",
+  "usage.overlapUncertain": "Needs review (may overlap {{cost}} in same-week live buckets)",
   "usage.overlapUncertainHeader": "Includes unverified v1 archive",
   "usage.colSourceWeek": "Source / Week",
 

@@ -2,6 +2,8 @@ package store
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -9,67 +11,146 @@ import (
 	"time"
 )
 
-// canonicalStatePath normalizes a state file path by resolving symlinks (including
-// symlinked parent directories or symlinked intermediate segments before ..) and
-// cleaning redundant path components (/./, /sub/../, //).
-func canonicalStatePath(raw string) string {
+const maxSymlinkResolutions = 40
+
+func splitRawPathSegments(p string) []string {
+	parts := strings.Split(p, string(os.PathSeparator))
+	out := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" || seg == "." {
+			continue
+		}
+		out = append(out, seg)
+	}
+	return out
+}
+
+// resolveStatePath resolves raw to a canonical absolute file path following POSIX
+// component-by-component traversal: symlinks along existing prefixes are expanded
+// BEFORE resolving subsequent ".." segments, and non-existent trailing segments are
+// appended verbatim without lexically collapsing ".." across symlinks or missing dirs.
+// Filesystem errors (symlink loops, non-directory intermediates, permission errors)
+// are returned rather than silently redirecting to another path.
+func resolveStatePath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)
 	if p == "" {
 		p = DefaultPluginConfig().StateFile
 	}
-	if !filepath.IsAbs(p) {
-		if wd, err := os.Getwd(); err == nil {
-			p = wd + string(os.PathSeparator) + p
-		}
+	if p != string(os.PathSeparator) && strings.HasSuffix(p, string(os.PathSeparator)) {
+		return "", fmt.Errorf("state file path must not end with separator: %q", raw)
 	}
-	if resolved, err := filepath.EvalSymlinks(p); err == nil {
-		return filepath.Clean(resolved)
-	}
-	if abs, err := filepath.Abs(p); err == nil {
-		p = abs
+
+	var cur string
+	var rest []string
+	if filepath.IsAbs(p) {
+		vol := filepath.VolumeName(p)
+		cur = vol + string(os.PathSeparator)
+		rest = splitRawPathSegments(p[len(vol):])
 	} else {
-		p = filepath.Clean(p)
-	}
-	var suffix []string
-	cur := p
-	for {
-		dir := filepath.Dir(cur)
-		base := filepath.Base(cur)
-		if dir == cur {
-			break
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", fmt.Errorf("resolve working directory: %w", err)
 		}
-		suffix = append(suffix, base)
-		if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
-			parts := make([]string, 0, 1+len(suffix))
-			parts = append(parts, resolvedDir)
-			for i := len(suffix) - 1; i >= 0; i-- {
-				parts = append(parts, suffix[i])
+		if resolvedWD, err := filepath.EvalSymlinks(wd); err == nil {
+			cur = filepath.Clean(resolvedWD)
+		} else {
+			cur = filepath.Clean(wd)
+		}
+		rest = splitRawPathSegments(p)
+	}
+
+	if len(rest) == 0 {
+		return "", fmt.Errorf("state file path must specify a file: %q", raw)
+	}
+
+	missing := false
+	symlinks := 0
+	for len(rest) > 0 {
+		seg := rest[0]
+		rest = rest[1:]
+
+		if seg == ".." {
+			if missing {
+				return "", fmt.Errorf("cannot traverse '..' through non-existent directory %s", cur)
 			}
-			return filepath.Clean(filepath.Join(parts...))
+			cur = filepath.Dir(cur)
+			continue
 		}
-		cur = dir
+
+		if missing {
+			cur = filepath.Join(cur, seg)
+			continue
+		}
+
+		candidate := filepath.Join(cur, seg)
+		fi, err := os.Lstat(candidate)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				missing = true
+				cur = candidate
+				continue
+			}
+			return "", err
+		}
+
+		if fi.Mode()&os.ModeSymlink != 0 {
+			symlinks++
+			if symlinks > maxSymlinkResolutions {
+				return "", fmt.Errorf("too many levels of symbolic links resolving %q", raw)
+			}
+			target, err := os.Readlink(candidate)
+			if err != nil {
+				return "", err
+			}
+			if filepath.IsAbs(target) {
+				vol := filepath.VolumeName(target)
+				cur = vol + string(os.PathSeparator)
+				rest = append(splitRawPathSegments(target[len(vol):]), rest...)
+			} else {
+				rest = append(splitRawPathSegments(target), rest...)
+			}
+			continue
+		}
+
+		if !fi.IsDir() && len(rest) > 0 {
+			return "", fmt.Errorf("path component %s is not a directory", candidate)
+		}
+		cur = candidate
 	}
-	return filepath.Clean(p)
+	return filepath.Clean(cur), nil
 }
 
-// isSameStateFile reports whether two state paths refer to the same underlying file,
-// covering relative/unclean spellings, symlinks, and filesystem inode identity.
+// isSameStateFile reports whether two resolved state paths refer to the same
+// canonical storage location (covering symlinks, unclean segments, and case-insensitive
+// filesystem aliases, without conflating distinct-named hard links broken by atomic rename).
 func isSameStateFile(a, b string) bool {
 	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
 		return false
 	}
-	ca := canonicalStatePath(a)
-	cb := canonicalStatePath(b)
+	ca, errA := resolveStatePath(a)
+	if errA != nil {
+		return false
+	}
+	cb, errB := resolveStatePath(b)
+	if errB != nil {
+		return false
+	}
 	if ca == cb {
 		return true
 	}
-	if fiA, errA := os.Stat(ca); errA == nil {
-		if fiB, errB := os.Stat(cb); errB == nil && os.SameFile(fiA, fiB) {
-			return true
-		}
+	dirA, errDA := os.Stat(filepath.Dir(ca))
+	dirB, errDB := os.Stat(filepath.Dir(cb))
+	if errDA != nil || errDB != nil || !os.SameFile(dirA, dirB) {
+		return false
 	}
-	if dirA, errA := os.Stat(filepath.Dir(ca)); errA == nil {
-		if dirB, errB := os.Stat(filepath.Dir(cb)); errB == nil && os.SameFile(dirA, dirB) && filepath.Base(ca) == filepath.Base(cb) {
+	baseA, baseB := filepath.Base(ca), filepath.Base(cb)
+	if baseA == baseB {
+		return true
+	}
+	if strings.EqualFold(baseA, baseB) {
+		fiA, errFA := os.Stat(ca)
+		fiB, errFB := os.Stat(cb)
+		if errFA == nil && errFB == nil && os.SameFile(fiA, fiB) {
 			return true
 		}
 	}

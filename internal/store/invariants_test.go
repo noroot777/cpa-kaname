@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -235,4 +236,88 @@ func TestV1PreviousWeekArchiveMigrationFlagsUncertainOverlapAndVerifiesCleanItem
 		t.Fatalf("reload v2: %v", err)
 	}
 	verify("reloaded-v2", reloaded)
+}
+
+func TestConfigureNonExistentSymlinkParentTraversalPreservesPOSIXTarget(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 16, 0, 0, 0, loc)
+	baseDir := t.TempDir()
+
+	lexDir := filepath.Join(baseDir, "lex")
+	realDir := filepath.Join(baseDir, "real")
+	realSub := filepath.Join(realDir, "sub")
+	if err := os.MkdirAll(lexDir, 0o700); err != nil {
+		t.Fatalf("mkdir lex: %v", err)
+	}
+	if err := os.MkdirAll(realSub, 0o700); err != nil {
+		t.Fatalf("mkdir real/sub: %v", err)
+	}
+
+	// Create an unrelated valid state file in lex/state.json containing a token.
+	unrelatedPath := filepath.Join(lexDir, "state.json")
+	seed := NewStore()
+	seed.SetClock(func() time.Time { return now })
+	if err := seed.Configure(PluginConfig{Enabled: true, StateFile: unrelatedPath}); err != nil {
+		t.Fatalf("seed configure: %v", err)
+	}
+	mult := DefaultMultiplierUnits
+	_, unrelatedKey, err := seed.CreateToken(CreateTokenInput{Name: "Unrelated", MultiplierUnits: &mult})
+	if err != nil {
+		t.Fatalf("seed create token: %v", err)
+	}
+
+	// Symlink lex/link -> real/sub; lex/link/../state.json MUST resolve to real/state.json (non-existent),
+	// NEVER lexically collapsed to lex/state.json!
+	linkPath := filepath.Join(lexDir, "link")
+	if err := os.Symlink(realSub, linkPath); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	rawTarget := linkPath + "/../state.json"
+	if _, err := os.Stat(rawTarget); !os.IsNotExist(err) {
+		t.Fatalf("expected %s to not exist before Configure, got err=%v", rawTarget, err)
+	}
+
+	st := NewStore()
+	st.SetClock(func() time.Time { return now })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: rawTarget}); err != nil {
+		t.Fatalf("configure symlink/.. non-existent target: %v", err)
+	}
+
+	// Must have initialized an EMPTY state in real/state.json, NOT loaded unrelated lex/state.json.
+	if quotas, _ := st.ListQuotas(); len(quotas) != 0 {
+		t.Fatalf("expected 0 tokens in new real/state.json, mistakenly loaded %d token(s): %+v", len(quotas), quotas)
+	}
+	expectedReal, err := resolveStatePath(filepath.Join(realDir, "state.json"))
+	if err != nil {
+		t.Fatalf("resolve expected real: %v", err)
+	}
+	if st.statePath != expectedReal {
+		t.Fatalf("expected statePath=%q, got %q", expectedReal, st.statePath)
+	}
+	if _, err := os.Stat(expectedReal); err != nil {
+		t.Fatalf("expected new state file created at %q, got err=%v", expectedReal, err)
+	}
+	hdr := http.Header{"Authorization": []string{"Bearer " + unrelatedKey}}
+	if auth := st.Authenticate("POST", "/v1/chat/completions", hdr, nil, nil); auth.Allowed {
+		t.Fatalf("unrelated key from lex/state.json must NOT authenticate against real/state.json")
+	}
+
+	// Symlink loop, '..' through a non-existent dir, and non-directory intermediate must all error cleanly.
+	loopA := filepath.Join(baseDir, "loopA")
+	loopB := filepath.Join(baseDir, "loopB")
+	_ = os.Symlink(loopB, loopA)
+	_ = os.Symlink(loopA, loopB)
+	badPaths := []string{
+		filepath.Join(loopA, "state.json"),
+		realDir + "/missing_dir/../state.json",
+		unrelatedPath + "/child/state.json",
+	}
+	for _, bp := range badPaths {
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: bp}); err == nil {
+			t.Fatalf("expected error configuring invalid path %q, got nil", bp)
+		}
+	}
+	if st.statePath != expectedReal {
+		t.Fatalf("failed Configure must preserve existing statePath %q, got %q", expectedReal, st.statePath)
+	}
 }

@@ -107,7 +107,10 @@ func DecodePluginConfig(raw []byte) (PluginConfig, error) {
 // If reading, parsing, or initializing a new state file fails, existing runtime state and
 // any active background flusher remain untouched.
 func (s *Store) Configure(cfg PluginConfig) error {
-	statePath := canonicalStatePath(cfg.StateFile)
+	statePath, err := resolveStatePath(cfg.StateFile)
+	if err != nil {
+		return fmt.Errorf("resolve state file %s: %w", cfg.StateFile, err)
+	}
 
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()

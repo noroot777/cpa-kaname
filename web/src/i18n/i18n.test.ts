@@ -54,16 +54,21 @@ describe("i18n dictionary & translation", () => {
     }
   });
 
-  it("keeps placeholder variables consistent across all locales", () => {
+  it("keeps placeholder variables consistent across all locales and forbids stray single-brace placeholders", () => {
     const baseKeys = Object.keys(_MESSAGES["zh-CN"]) as MessageKey[];
     const extractVars = (s: string) => [...s.matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1]).sort();
+    const straySingleBrace = /(?<!\{)\{\w+\}(?!\})/;
 
     for (const k of baseKeys) {
       const expectedVars = extractVars(_MESSAGES["zh-CN"][k]);
       for (const loc of SUPPORTED_LOCALES) {
-        expect(extractVars(_MESSAGES[loc][k]), `placeholder mismatch for ${loc}.${k}`).toEqual(expectedVars);
+        const val = _MESSAGES[loc][k];
+        expect(straySingleBrace.test(val), `unexpected single-brace placeholder in ${loc}.${k}: ${val}`).toBe(false);
+        expect(extractVars(val), `placeholder mismatch for ${loc}.${k}`).toEqual(expectedVars);
       }
     }
+    expect(translate("usage.overlapUncertain", { cost: "$10.00" })).toContain("$10.00");
+    expect(translate("usage.overlapUncertain", { cost: "$10.00" })).not.toContain("{cost}");
   });
 
   it("interpolates variables and switches locale cleanly", () => {
