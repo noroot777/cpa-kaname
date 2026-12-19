@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-ui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - working-directory: web
+        run: |
+          npm ci
+          npm test
+          VITE_HOSTED=1 npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-ui
+          path: web/dist/index.html
+
+  build-plugin:
+    needs: build-ui
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+            ext: so
+            runner: ubuntu-22.04
+          - goos: linux
+            goarch: arm64
+            ext: so
+            runner: ubuntu-22.04-arm
+          - goos: darwin
+            goarch: arm64
+            ext: dylib
+            runner: macos-14
+          - goos: darwin
+            goarch: amd64
+            ext: dylib
+            runner: macos-13
+          - goos: windows
+            goarch: amd64
+            ext: dll
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ui
+          path: internal/plugin/web/dist
+      - name: Build and zip plugin (CLIProxyAPI Plugins Store layout)
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          OUT_DIR="release_out"
+          mkdir -p "$OUT_DIR"
+          LIB_NAME="cpa-kaname.${{ matrix.ext }}"
+          CGO_ENABLED=1 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+            go build -buildvcs=false \
+            -ldflags "-s -w -X cpa-kaname/internal/plugin.Version=${VERSION}" \
+            -tags cshared -buildmode=c-shared \
+            -o "${OUT_DIR}/${LIB_NAME}" ./cmd/cpa-kaname
+          ZIP_NAME="cpa-kaname_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            powershell -Command "Compress-Archive -Path '${OUT_DIR}/${LIB_NAME}' -DestinationPath '${ZIP_NAME}'"
+          else
+            (cd "$OUT_DIR" && zip -j "../${ZIP_NAME}" "${LIB_NAME}")
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: "cpa-kaname_*.zip"
+
+  publish:
+    needs: build-plugin
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: artifacts
+          merge-multiple: true
+      - name: Generate checksums.txt
+        working-directory: artifacts
+        run: sha256sum cpa-kaname_*.zip > checksums.txt && cat checksums.txt
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/cpa-kaname_*.zip
+            artifacts/checksums.txt
+          generate_release_notes: true

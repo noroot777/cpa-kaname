@@ -1,0 +1,11 @@
+plugins:
+  enabled: true
+  dir: "/data/plugins"
+  configs:
+    cpa-kaname:
+      enabled: true
+      state_file: "/data/state/cpa-kaname-state.json"
+      # Default 1x weekly quota base in USD on first boot; editable anytime in the Web UI.
+      base_weekly_usd: 50
+      # Use global smooth weighted round-robin across eligible credentials.
+      global_weighted_round_robin: true

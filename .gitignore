@@ -1,0 +1,9 @@
+/dist/
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo
+*.so
+*.dylib
+*.dll
+*.h
+.DS_Store

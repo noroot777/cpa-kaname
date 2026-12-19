@@ -1,0 +1,1016 @@
+/* Native CLIProxyAPI (CPA) visual system:
+ * Tokens mirror CPA Management Center's live :root (Warm Paper),
+ * [data-theme="white"], and [data-theme="dark"] palettes so this plugin
+ * blends seamlessly into /cpa/#/plugin-pages/cpa-kaname/0. */
+
+:root {
+  color-scheme: light;
+  --sans-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --mono-font: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+
+  /* CPA Light (Warm Paper / Stone Greige) */
+  --bg-secondary: #faf9f5;
+  --bg-primary: #f0eee8;
+  --bg-tertiary: #e9e6df;
+  --bg-quinary: #f6f4ee;
+  --card-surface: #ffffff;
+  --floating-surface: #fffdf9;
+
+  --text-primary: #2d2a26;
+  --text-secondary: #6d6760;
+  --text-tertiary: #9a948c;
+
+  --border-color: #e3e1db;
+  --border-primary: #d5d2cb;
+  --border-hover: #cecac4;
+
+  --primary-color: #8b8680;
+  --primary-hover: #7f7a74;
+  --primary-active: #726d67;
+  --primary-contrast: #ffffff;
+  --primary-soft: rgba(139, 134, 128, 0.11);
+  --primary-ring: rgba(139, 134, 128, 0.24);
+
+  /* CPA Semantic Status */
+  --success-color: #10b981;
+  --success-badge-bg: #d1fae5;
+  --success-badge-text: #065f46;
+  --success-badge-border: #6ee7b7;
+
+  --quota-medium-color: #e0aa14;
+  --amber-color: #d97706;
+  --amber-badge-bg: rgba(217, 119, 6, 0.11);
+  --amber-badge-text: #92400e;
+  --amber-badge-border: rgba(217, 119, 6, 0.34);
+
+  --error-color: #c65746;
+  --failure-badge-bg: rgba(198, 87, 70, 0.12);
+  --failure-badge-text: #8a3a30;
+  --failure-badge-border: rgba(198, 87, 70, 0.36);
+
+  --count-badge-bg: rgba(139, 134, 128, 0.14);
+  --count-badge-text: #65605a;
+
+  /* Viz & Chart Tones (harmonized with Warm Paper) */
+  --viz-bar: #7d7872;
+  --viz-success: #10b981;
+  --viz-failure: #c65746;
+  --viz-input: #5a6c7d;
+  --viz-output: #846a87;
+  --viz-cache-read: #10b981;
+  --viz-cache-write: #c88a22;
+  --viz-model: #7f7a74;
+
+  --tooltip-bg: #2d2a26;
+  --tooltip-fg: #faf9f5;
+  --scrim: rgba(45, 42, 38, 0.34);
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.06);
+  --shadow-lg: 0 12px 28px -4px rgba(0, 0, 0, 0.14);
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --control-height: 34px;
+  --page-gap: 18px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+:root[data-theme="white"] {
+  color-scheme: light;
+  --bg-secondary: #ffffff;
+  --bg-primary: #f6f6f6;
+  --bg-tertiary: #efefef;
+  --bg-quinary: #fafafa;
+  --card-surface: #ffffff;
+  --floating-surface: #ffffff;
+
+  --text-primary: #2d2a26;
+  --text-secondary: #6d6760;
+  --text-tertiary: #a29c95;
+
+  --border-color: #e5e5e5;
+  --border-primary: #d9d9d9;
+  --border-hover: #cccccc;
+
+  --primary-soft: rgba(139, 134, 128, 0.09);
+  --scrim: rgba(0, 0, 0, 0.28);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-secondary: #151412;
+  --bg-primary: #1d1b18;
+  --bg-tertiary: #262320;
+  --bg-quinary: #191714;
+  --card-surface: #1d1b18;
+  --floating-surface: #2a2723;
+
+  --text-primary: #f6f4f1;
+  --text-secondary: #c9c3bb;
+  --text-tertiary: #9c958d;
+
+  --border-color: #3a3530;
+  --border-primary: #4a453f;
+  --border-hover: #5a544d;
+
+  --primary-color: #8b8680;
+  --primary-hover: #9a948e;
+  --primary-active: #a6a099;
+  --primary-contrast: #ffffff;
+  --primary-soft: rgba(163, 160, 154, 0.14);
+  --primary-ring: rgba(163, 160, 154, 0.28);
+
+  --success-color: #10b981;
+  --success-badge-bg: rgba(6, 78, 59, 0.36);
+  --success-badge-text: #6ee7b7;
+  --success-badge-border: rgba(16, 185, 129, 0.45);
+
+  --quota-medium-color: #ffd862;
+  --amber-color: #f59e0b;
+  --amber-badge-bg: rgba(245, 158, 11, 0.14);
+  --amber-badge-text: #fcd34d;
+  --amber-badge-border: rgba(245, 158, 11, 0.38);
+
+  --error-color: #d66958;
+  --failure-badge-bg: rgba(198, 87, 70, 0.22);
+  --failure-badge-text: #f1b0a6;
+  --failure-badge-border: rgba(198, 87, 70, 0.48);
+
+  --count-badge-bg: rgba(139, 134, 128, 0.24);
+  --count-badge-text: #d6d0c8;
+
+  --viz-bar: #a39d96;
+  --viz-success: #0fae78;
+  --viz-failure: #cf4b3a;
+  --viz-input: #95abc0;
+  --viz-output: #bfa3c2;
+  --viz-cache-read: #34d399;
+  --viz-cache-write: #f0be52;
+  --viz-model: #9e9891;
+
+  --tooltip-bg: #2a2723;
+  --tooltip-fg: #f6f4f1;
+  --scrim: rgba(0, 0, 0, 0.58);
+  --shadow-sm: 0 1px 3px 0 rgba(0, 0, 0, 0.32);
+  --shadow-lg: 0 14px 30px rgba(0, 0, 0, 0.48);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: var(--sans-font);
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button, input, select, textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--primary-ring);
+}
+
+/* Seamless CPA-integrated Page Shell */
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-secondary);
+}
+
+.app-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  padding: 0 24px;
+}
+
+.app-topbar-inner {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  min-height: 50px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.app-nav-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.app-nav-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 13px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 160ms var(--ease-out);
+}
+
+.app-nav-tab:hover {
+  color: var(--text-primary);
+}
+
+.app-nav-tab[aria-pressed="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.app-nav-tab[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--text-primary);
+}
+
+.app-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.app-main {
+  width: 100%;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 20px 24px 36px;
+  flex: 1;
+}
+
+/* CPA Segmented Control */
+.console-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.console-segmented button {
+  min-height: 28px;
+  padding: 3px 11px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.console-segmented button:hover {
+  color: var(--text-primary);
+}
+
+.console-segmented button[aria-pressed="true"] {
+  background: var(--card-surface);
+  border-color: var(--border-primary);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Page & Cards */
+.billing-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--page-gap);
+  min-width: 0;
+}
+
+.billing-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px 16px;
+  min-width: 0;
+}
+
+.billing-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--text-primary);
+}
+
+.billing-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  margin: 0;
+}
+
+.billing-panel {
+  background: var(--card-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  min-width: 0;
+  box-shadow: var(--shadow-sm);
+}
+
+.billing-quota-panel {
+  background: var(--bg-quinary);
+}
+
+.billing-panel h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 0 0 10px;
+  color: var(--text-primary);
+}
+
+.billing-panel h3 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary);
+}
+
+.billing-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.billing-two-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 2.2fr) minmax(260px, 1fr);
+  gap: 16px;
+}
+
+.billing-stats {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.billing-stat {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--card-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.billing-stat p {
+  color: var(--text-secondary);
+  font-size: 11px;
+  margin: 0 0 6px;
+}
+
+.billing-stat strong {
+  display: block;
+  font-size: 21px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+/* CPA Native Buttons */
+.billing-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 13px;
+  min-height: var(--control-height);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-primary);
+  background: var(--card-surface);
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: background 150ms var(--ease-out), border-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.billing-button:hover:not(:disabled) {
+  background: var(--bg-tertiary);
+  border-color: var(--border-hover);
+}
+
+.billing-button.primary {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-contrast);
+}
+
+.billing-button.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
+  border-color: var(--primary-hover);
+}
+
+.billing-button.primary:active:not(:disabled) {
+  background: var(--primary-active);
+  border-color: var(--primary-active);
+}
+
+.billing-button.danger {
+  color: var(--failure-badge-text);
+  border-color: var(--failure-badge-border);
+  background: var(--failure-badge-bg);
+}
+
+.billing-button.danger:hover:not(:disabled) {
+  background: var(--error-color);
+  border-color: var(--error-color);
+  color: #ffffff;
+}
+
+.billing-button.text {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 4px 8px;
+  min-height: 28px;
+}
+
+.billing-button.text:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+}
+
+.billing-button.text.danger-text {
+  color: var(--error-color);
+}
+
+.billing-button.text.danger-text:hover:not(:disabled) {
+  background: var(--failure-badge-bg);
+  color: var(--failure-badge-text);
+}
+
+.billing-button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* CPA Semantic Badges */
+.billing-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 6px;
+  background: var(--count-badge-bg);
+  border: 1px solid transparent;
+  padding: 2px 8px;
+  color: var(--count-badge-text);
+  font-size: 11px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+
+.billing-badge.success {
+  color: var(--success-badge-text);
+  background: var(--success-badge-bg);
+  border-color: var(--success-badge-border);
+}
+
+.billing-badge.warning {
+  color: var(--amber-badge-text);
+  background: var(--amber-badge-bg);
+  border-color: var(--amber-badge-border);
+}
+
+.billing-badge.danger {
+  color: var(--failure-badge-text);
+  background: var(--failure-badge-bg);
+  border-color: var(--failure-badge-border);
+}
+
+.billing-badge.neutral {
+  color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-color: var(--border-color);
+}
+
+.billing-callout {
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  border-radius: var(--radius-md);
+  padding: 9px 14px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+}
+
+.billing-callout strong {
+  color: var(--text-primary);
+}
+
+.billing-callout.created-banner {
+  background: var(--success-badge-bg);
+  border-color: var(--success-badge-border);
+  color: var(--success-badge-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.billing-error {
+  color: var(--failure-badge-text);
+  background: var(--failure-badge-bg);
+  border: 1px solid var(--failure-badge-border);
+  padding: 11px 14px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.billing-empty {
+  padding: 44px 20px;
+  color: var(--text-tertiary);
+  text-align: center;
+  margin: 0;
+}
+
+/* Toolbars & Form Controls */
+.billing-toolbar, .billing-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.billing-toolbar {
+  margin-bottom: 14px;
+}
+
+.billing-actions {
+  justify-content: flex-end;
+  margin-top: 18px;
+}
+
+.billing-input {
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--card-surface);
+  padding: 0 11px;
+  min-height: var(--control-height);
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-primary);
+  font-size: 12px;
+  transition: border-color 150ms ease;
+}
+
+.billing-input:hover {
+  border-color: var(--border-hover);
+}
+
+.billing-input::placeholder, .billing-textarea::placeholder {
+  color: var(--text-tertiary);
+}
+
+.billing-textarea {
+  width: 100%;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--card-surface);
+  padding: 9px 11px;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: var(--mono-font);
+  resize: vertical;
+}
+
+.billing-field {
+  display: grid;
+  gap: 6px;
+  margin: 14px 0;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+.billing-field small {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+
+.billing-grid-2 {
+  display: grid;
+  align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+/* CPA Table */
+.billing-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+}
+
+.billing-table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 12px;
+}
+
+.billing-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-quinary);
+  padding: 11px 14px;
+  white-space: nowrap;
+}
+
+.billing-table td {
+  padding: 13px 14px;
+  border-top: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.billing-table tbody tr:hover td {
+  background: var(--primary-soft);
+}
+
+.billing-table small {
+  display: block;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+  margin-top: 2px;
+}
+
+.billing-mono {
+  font-family: var(--mono-font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Quota Meter — matches CPA AuthFileQuota color semantics */
+.billing-meter {
+  height: 4px;
+  background: var(--bg-tertiary);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-top: 7px;
+  min-width: 100px;
+}
+
+.billing-meter > span {
+  display: block;
+  height: 100%;
+  background: var(--success-color);
+  border-radius: 999px;
+  transition: width 160ms var(--ease-out);
+}
+
+.billing-meter.warning > span {
+  background: var(--quota-medium-color);
+}
+
+.billing-meter.danger > span {
+  background: var(--error-color);
+}
+
+.billing-meter.neutral > span {
+  background: var(--primary-color);
+}
+
+.billing-token-person {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 150px;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.billing-token-person strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.billing-token-person:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.console-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: var(--radius-md);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.token-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+
+.billing-pagination {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 14px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+/* Dialogs & Right Drawer */
+.billing-dialog {
+  margin: auto;
+  width: min(640px, calc(100% - 28px));
+  max-height: calc(100dvh - 40px);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  color: var(--text-primary);
+  background: var(--floating-surface);
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+.billing-dialog::backdrop {
+  background: var(--scrim);
+}
+
+.billing-dialog h2 {
+  font-size: 17px;
+  font-weight: 650;
+  margin: 0 0 12px;
+}
+
+.billing-drawer {
+  overscroll-behavior: contain;
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid var(--border-color);
+  width: min(580px, 100%);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 22px 24px;
+  background: var(--bg-secondary);
+}
+
+.billing-summary-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+}
+
+.billing-summary-row:last-child {
+  border-bottom: 0;
+}
+
+.billing-member-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 9px 11px;
+  font-size: 12px;
+  cursor: pointer;
+  background: var(--card-surface);
+}
+
+.billing-member-check:has(input:checked) {
+  border-color: var(--primary-color);
+  background: var(--primary-soft);
+}
+
+.chip-pool {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-quinary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.chip-btn:hover {
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.chip-btn[aria-pressed="true"] {
+  background: var(--primary-color);
+  border-color: var(--primary-color);
+  color: var(--primary-contrast);
+  font-weight: 600;
+}
+
+/* Usage Histogram */
+.usage-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.usage-grid.wide {
+  grid-template-columns: minmax(210px, 0.85fr) minmax(300px, 1.25fr) minmax(230px, 1fr);
+}
+
+.usage-dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.usage-dl dt {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.usage-dl dd {
+  margin: 2px 0 0;
+  font-family: var(--mono-font);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.tone-in { color: var(--viz-input); }
+.tone-out { color: var(--viz-output); }
+.tone-cache-r { color: var(--viz-cache-read); }
+.tone-cache-w { color: var(--viz-cache-write); }
+
+.hist-box {
+  height: 58px;
+  border-radius: var(--radius-md);
+  background: var(--bg-quinary);
+  border: 1px solid var(--border-color);
+  padding: 6px;
+  overflow: hidden;
+  position: relative;
+}
+
+.hist-tooltip {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  top: calc(100% + 6px);
+  z-index: 25;
+  width: 228px;
+  border-radius: var(--radius-md);
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--border-primary);
+  padding: 10px 12px;
+  font-size: 11px;
+  box-shadow: var(--shadow-lg);
+  pointer-events: none;
+}
+
+.hist-tooltip dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  margin: 6px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.hist-tooltip dd {
+  margin: 0;
+  text-align: right;
+  font-family: var(--mono-font);
+}
+
+.model-bar-row {
+  display: grid;
+  gap: 4px;
+}
+
+.model-bar-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.model-bar-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  overflow: hidden;
+}
+
+.model-bar-track > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--viz-model);
+}
+
+/* Price editor table */
+.price-table input, .price-table select {
+  min-height: 30px;
+  padding: 0 8px;
+  width: 100%;
+}
+
+/* Toast */
+.toast-pill {
+  position: fixed;
+  right: 22px;
+  bottom: 22px;
+  z-index: 90;
+  background: var(--tooltip-bg);
+  color: var(--tooltip-fg);
+  border: 1px solid var(--border-primary);
+  padding: 9px 15px;
+  border-radius: var(--radius-md);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: var(--shadow-lg);
+}
+
+@media (max-width: 1080px) {
+  .billing-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .billing-two-columns { grid-template-columns: minmax(0, 1fr); }
+  .usage-grid.wide { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 720px) {
+  .app-topbar { padding: 0 14px; }
+  .app-main { padding: 16px 14px 28px; }
+  .billing-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .billing-grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .billing-panel { padding: 14px; }
+  .billing-drawer { width: 100%; padding: 16px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
