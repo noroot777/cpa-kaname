@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -108,22 +107,14 @@ func DecodePluginConfig(raw []byte) (PluginConfig, error) {
 // If reading, parsing, or initializing a new state file fails, existing runtime state and
 // any active background flusher remain untouched.
 func (s *Store) Configure(cfg PluginConfig) error {
-	statePath := strings.TrimSpace(cfg.StateFile)
-	if statePath == "" {
-		statePath = DefaultPluginConfig().StateFile
-	}
-	if !filepath.IsAbs(statePath) {
-		if abs, err := filepath.Abs(statePath); err == nil {
-			statePath = abs
-		}
-	}
+	statePath := canonicalStatePath(cfg.StateFile)
 
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
 
 	s.mu.RLock()
 	oldPath := s.statePath
-	samePath := oldPath != "" && oldPath == statePath
+	samePath := isSameStateFile(oldPath, statePath)
 	hasDirty := s.dirtyGen > s.flushedGen
 	dirtyGen := s.dirtyGen
 	var liveSnapshot PersistedState
@@ -141,6 +132,7 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			if dirtyGen > s.flushedGen {
 				s.flushedGen = dirtyGen
 			}
+			s.statePath = statePath
 			s.enabled = cfg.Enabled
 			s.mu.Unlock()
 			return nil
@@ -164,6 +156,7 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			if rebuildGen > s.flushedGen {
 				s.flushedGen = rebuildGen
 			}
+			s.statePath = statePath
 			s.enabled = cfg.Enabled
 			s.mu.Unlock()
 			return nil
@@ -171,6 +164,7 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			return fmt.Errorf("read state file %s: %w", statePath, err)
 		}
 		s.mu.Lock()
+		s.statePath = statePath
 		s.enabled = cfg.Enabled
 		s.mu.Unlock()
 		return nil
@@ -218,13 +212,9 @@ func (s *Store) Configure(cfg PluginConfig) error {
 			}
 		}
 		for id, list := range loaded.Buckets {
-			cloned := make([]*TimeBucket, 0, len(list))
-			for _, b := range list {
-				if b != nil {
-					cloned = append(cloned, cloneTimeBucket(b))
-				}
+			if sorted := normalizeSortedBuckets(list); len(sorted) > 0 {
+				nextBuckets[id] = sorted
 			}
-			nextBuckets[id] = cloned
 		}
 		needsV2Migration := loaded.Version < stateVersion
 		for id, entry := range loaded.Weekly {
@@ -238,11 +228,16 @@ func (s *Store) Configure(cfg PluginConfig) error {
 				nextWeekly[id] = cp
 			}
 		}
-		if needsV2Migration {
-			upgradedSchema = true
-		}
 		if loaded.PreviousWeek != nil {
 			nextPrev = cloneWeeklyHistory(loaded.PreviousWeek)
+			if needsV2Migration || nextPrev.ProvenanceVersion < stateVersion {
+				if upgradeV1PreviousWeek(nextPrev, nextBuckets) {
+					upgradedSchema = true
+				}
+			}
+		}
+		if needsV2Migration {
+			upgradedSchema = true
 		}
 	} else {
 		nextSettings = defaultSettings()

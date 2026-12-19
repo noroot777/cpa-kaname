@@ -220,9 +220,10 @@ type TimeBucket struct {
 // WeeklyHistory holds the previous week's aggregate daily micro-USD totals and
 // per-token non-timestamped weekly summaries so 7-day analytics survive Monday rollover.
 type WeeklyHistory struct {
-	WeekStart     int64                   `json:"week_start"`
-	DailyMicroUSD [7]int64                `json:"daily_micro_usd"`
-	LegacyWeekly  []LegacyWeeklyUsageItem `json:"legacy_weekly,omitempty"`
+	WeekStart         int64                   `json:"week_start"`
+	ProvenanceVersion int                     `json:"provenance_version,omitempty"`
+	DailyMicroUSD     [7]int64                `json:"daily_micro_usd"`
+	LegacyWeekly      []LegacyWeeklyUsageItem `json:"legacy_weekly,omitempty"`
 }
 
 // PersistedState is the on-disk JSON state file.
@@ -322,8 +323,10 @@ type LegacyWeeklyUsageItem struct {
 	OutputTokens     int64             `json:"output_tokens"`
 	CacheReadTokens  int64             `json:"cache_read_tokens"`
 	CacheWriteTokens int64             `json:"cache_write_tokens"`
-	CostMicroUSD     int64             `json:"cost_micro_usd"`
-	Models           []ModelUsageStats `json:"models,omitempty"`
+	CostMicroUSD              int64             `json:"cost_micro_usd"`
+	OverlapUncertain          bool              `json:"overlap_uncertain,omitempty"`
+	OverlapBucketCostMicroUSD int64             `json:"overlap_bucket_cost_micro_usd,omitempty"`
+	Models                    []ModelUsageStats `json:"models,omitempty"`
 }
 
 // UsageReportResponse is returned by GET .../usage.

@@ -219,6 +219,8 @@ const ru: Record<MessageKey, string> = {
   "usage.migratedCostTag": "+ понедельная сводка {{amount}}",
   "usage.sourceLegacy": "Миграция",
   "usage.sourceUnattributed": "До обновления (источник неизвестен)",
+  "usage.overlapUncertain": "Требует проверки (возможное пересечение с {cost} в бакетах этой недели)",
+  "usage.overlapUncertainHeader": "Есть непроверенный архив v1",
   "usage.colSourceWeek": "Источник / Неделя",
 
   // Settings view

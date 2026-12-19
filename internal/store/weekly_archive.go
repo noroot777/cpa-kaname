@@ -69,12 +69,16 @@ func archivePreviousWeek(
 	}
 	if existing == nil || existing.WeekStart < prevWeekStart {
 		return &WeeklyHistory{
-			WeekStart:     prevWeekStart,
-			DailyMicroUSD: aggregated,
-			LegacyWeekly:  archivedLegacy,
+			WeekStart:         prevWeekStart,
+			ProvenanceVersion: stateVersion,
+			DailyMicroUSD:     aggregated,
+			LegacyWeekly:      archivedLegacy,
 		}
 	}
 	out := cloneWeeklyHistory(existing)
+	if out.ProvenanceVersion < stateVersion {
+		out.ProvenanceVersion = stateVersion
+	}
 	if out.WeekStart == prevWeekStart && len(archivedLegacy) > 0 {
 		idxByKey := make(map[string]int, len(out.LegacyWeekly))
 		for i, it := range out.LegacyWeekly {
@@ -187,6 +191,48 @@ func (s *Store) publishImportedWeeklyBaselinesLocked(
 
 	// Clock advanced >= 2 weeks during disk write: staged baselines are outside both current and previous week.
 	return len(importedLegacyBaselines), true
+}
+
+// upgradeV1PreviousWeek migrates a pre-v2 PreviousWeek archive into v2 provenance semantics.
+// Legacy-migration summaries never generate 5-minute buckets and are verified non-overlapping.
+// Unattributed v1 summaries are verified non-overlapping when no same-week 5-minute buckets
+// exist for that token; when same-week buckets exist (ambiguous between pre-deducted and
+// un-deducted v1 builds), the item is explicitly flagged with OverlapUncertain and the
+// same-week bucket cost instead of silently double-counting or blindly subtracting.
+func upgradeV1PreviousWeek(prev *WeeklyHistory, buckets map[string][]*TimeBucket) bool {
+	if prev == nil || prev.ProvenanceVersion >= stateVersion {
+		return false
+	}
+	prevStart := prev.WeekStart
+	prevEnd := prevStart + 7*24*3600
+	for i := range prev.LegacyWeekly {
+		it := &prev.LegacyWeekly[i]
+		if it.Source != "unattributed" {
+			it.OverlapUncertain = false
+			it.OverlapBucketCostMicroUSD = 0
+			continue
+		}
+		var bucketCost int64
+		hasBucketData := false
+		for _, b := range buckets[it.TokenID] {
+			if b == nil || b.StartTS < prevStart || b.StartTS >= prevEnd {
+				continue
+			}
+			if b.Total > 0 || b.CostMicroUSD > 0 || b.InputTokens > 0 || b.OutputTokens > 0 || b.CacheReadTokens > 0 || b.CacheWriteTokens > 0 {
+				hasBucketData = true
+				bucketCost += b.CostMicroUSD
+			}
+		}
+		if hasBucketData {
+			it.OverlapUncertain = true
+			it.OverlapBucketCostMicroUSD = bucketCost
+		} else {
+			it.OverlapUncertain = false
+			it.OverlapBucketCostMicroUSD = 0
+		}
+	}
+	prev.ProvenanceVersion = stateVersion
+	return true
 }
 
 func cloneWeeklyHistory(in *WeeklyHistory) *WeeklyHistory {

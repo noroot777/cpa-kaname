@@ -289,6 +289,13 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
                           tokens: formatCompact(tokenTotal(it)),
                           cost: usd(it.cost_micro_usd),
                         })}
+                        {it.overlap_uncertain && (
+                          <div style={{ marginTop: 4 }}>
+                            <span className="billing-badge warning">
+                              {t("usage.overlapUncertain", { cost: usd(it.overlap_bucket_cost_micro_usd ?? 0) })}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -305,6 +312,13 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
                       tokens: formatCompact(tokenTotal(it)),
                       cost: usd(it.cost_micro_usd),
                     })}
+                    {it.overlap_uncertain && (
+                      <div style={{ marginTop: 4 }}>
+                        <span className="billing-badge warning">
+                          {t("usage.overlapUncertain", { cost: usd(it.overlap_bucket_cost_micro_usd ?? 0) })}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>

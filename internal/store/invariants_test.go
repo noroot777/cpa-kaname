@@ -1,0 +1,238 @@
+package store
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestRecordUsageMonotonicWeekAndSortedBuckets(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	sunday := time.Date(2026, 12, 20, 23, 55, 0, 0, loc)
+	monday := time.Date(2026, 12, 21, 0, 10, 0, 0, loc)
+	sundayWeekStart, _ := WeekBounds(sunday)
+	mondayWeekStart, _ := WeekBounds(monday)
+
+	st, clock := newTestStore(t, monday)
+	mult := DefaultMultiplierUnits
+	created, _, err := st.CreateToken(CreateTokenInput{Name: "Alice", MultiplierUnits: &mult})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// 1. Monday $10 call (gpt-4.1 = $2/1M input => 5,000,000 input tokens).
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 5_000_000})
+
+	// 2. Late / clock-stepped Sunday $6 call (3,000,000 input tokens) arrives AFTER Monday is active.
+	*clock = sunday
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 3_000_000})
+	*clock = monday
+
+	// Monday quota MUST remain $10 (never regressed to $0 or $6).
+	detail, err := st.TokenDetail(created.TokenID)
+	if err != nil {
+		t.Fatalf("detail: %v", err)
+	}
+	if detail.Quota.WeekStart != mondayWeekStart || detail.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("expected monday quota $10 at %d, got used=%d week=%d", mondayWeekStart, detail.Quota.UsedMicroUSD, detail.Quota.WeekStart)
+	}
+
+	// Previous week daily spend should capture Sunday's $6 (day index 6).
+	st.mu.RLock()
+	prev := cloneWeeklyHistory(st.previousWeek)
+	buckets := st.buckets[created.TokenID]
+	st.mu.RUnlock()
+	if prev == nil || prev.WeekStart != sundayWeekStart || prev.DailyMicroUSD[6] != 6_000_000 {
+		t.Fatalf("expected previousWeek Sunday daily=$6, got %+v", prev)
+	}
+	if len(buckets) != 2 || !(buckets[0].StartTS < buckets[1].StartTS) {
+		t.Fatalf("expected 2 strictly sorted buckets (Sunday < Monday), got %+v", buckets)
+	}
+
+	// 7-day QueryUsage must show both buckets totaling $16.
+	rep := st.QueryUsage(created.TokenID, monday.Add(-7*24*time.Hour).Unix(), monday.Unix())
+	if len(rep.Keys) != 1 || rep.Keys[0].CostMicroUSD != 16_000_000 {
+		t.Fatalf("expected $16 across Sunday+Monday buckets, got %+v", rep.Keys)
+	}
+
+	// Persist and reload: Monday quota must STILL be $10 and buckets sorted ($16).
+	if err := st.PersistNow(); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return monday })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: st.statePath}); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	detailReload, _ := reloaded.TokenDetail(created.TokenID)
+	if detailReload.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("reloaded monday quota expected $10, got %d", detailReload.Quota.UsedMicroUSD)
+	}
+	repReload := reloaded.QueryUsage(created.TokenID, monday.Add(-7*24*time.Hour).Unix(), monday.Unix())
+	if len(repReload.Keys) != 1 || repReload.Keys[0].CostMicroUSD != 16_000_000 {
+		t.Fatalf("reloaded 7d buckets expected $16, got %+v", repReload.Keys)
+	}
+}
+
+func TestConfigureEquivalentPathSpellingsPreserveUnflushedUsage(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	now := time.Date(2026, 12, 16, 15, 0, 0, 0, loc)
+	baseDir := t.TempDir()
+	realDir := filepath.Join(baseDir, "real")
+	subDir := filepath.Join(realDir, "sub")
+	if err := os.MkdirAll(subDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	linkDir := filepath.Join(baseDir, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+
+	origPath := filepath.Join(realDir, "state.json")
+	st := NewStore()
+	st.SetClock(func() time.Time { return now })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: origPath}); err != nil {
+		t.Fatalf("configure orig: %v", err)
+	}
+	mult := DefaultMultiplierUnits
+	created, _, err := st.CreateToken(CreateTokenInput{Name: "Alice", MultiplierUnits: &mult})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// Record $10 unflushed usage (gpt-4.1 = $2/1M input => 5,000,000 tokens).
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 5_000_000})
+
+	aliases := []string{
+		realDir + "/sub/../state.json",
+		realDir + "/./state.json",
+		realDir + "//state.json",
+		filepath.Join(linkDir, "state.json"),
+	}
+	for _, alias := range aliases {
+		if err := st.Configure(PluginConfig{Enabled: true, StateFile: alias}); err != nil {
+			t.Fatalf("configure alias %q: %v", alias, err)
+		}
+		detail, err := st.TokenDetail(created.TokenID)
+		if err != nil {
+			t.Fatalf("detail after alias %q: %v", alias, err)
+		}
+		if detail.Quota.UsedMicroUSD != 10_000_000 {
+			t.Fatalf("alias %q dropped unflushed usage: expected $10, got %d", alias, detail.Quota.UsedMicroUSD)
+		}
+	}
+
+	// Record $1 more (500,000 tokens), PersistNow, reload from origPath -> must be $11.
+	st.RecordUsage(created.TokenID, "", "gpt-4.1", false, UsageDetail{InputTokens: 500_000})
+	if err := st.PersistNow(); err != nil {
+		t.Fatalf("persist: %v", err)
+	}
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return now })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: origPath}); err != nil {
+		t.Fatalf("reload orig: %v", err)
+	}
+	detailReload, _ := reloaded.TokenDetail(created.TokenID)
+	if detailReload.Quota.UsedMicroUSD != 11_000_000 {
+		t.Fatalf("reloaded quota expected $11, got %d", detailReload.Quota.UsedMicroUSD)
+	}
+}
+
+func TestV1PreviousWeekArchiveMigrationFlagsUncertainOverlapAndVerifiesCleanItems(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Shanghai")
+	monday := time.Date(2026, 12, 21, 10, 0, 0, 0, loc)
+	prevWeekStart, _ := WeekBounds(monday.Add(-24 * time.Hour))
+	prevBucketTS := (monday.Add(-36*time.Hour).Unix() / BucketSeconds) * BucketSeconds
+
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "v1-prev-week.json")
+
+	hA, _ := HashKey("cpa_prev_arch_alice_1111111")
+	hB, _ := HashKey("cpa_prev_arch_bob_222222222")
+	hC, _ := HashKey("cpa_prev_arch_carol_3333333")
+
+	v1State := PersistedState{
+		Version:   1,
+		NextSeqID: 4,
+		Settings:  defaultSettings(),
+		Tokens: []TokenRecord{
+			{ID: "alice", SeqID: 1, Name: "Alice", Status: TokenStatusActive, Revision: 1, KeyHash: hA, MultiplierUnits: DefaultMultiplierUnits, CreatedAt: monday.Add(-72 * time.Hour), UpdatedAt: monday},
+			{ID: "bob", SeqID: 2, Name: "Bob", Status: TokenStatusActive, Revision: 1, KeyHash: hB, MultiplierUnits: DefaultMultiplierUnits, CreatedAt: monday.Add(-72 * time.Hour), UpdatedAt: monday},
+			{ID: "carol", SeqID: 3, Name: "Carol", Status: TokenStatusActive, Revision: 1, KeyHash: hC, MultiplierUnits: DefaultMultiplierUnits, CreatedAt: monday.Add(-72 * time.Hour), UpdatedAt: monday},
+		},
+		PreviousWeek: &WeeklyHistory{
+			WeekStart:     prevWeekStart,
+			DailyMicroUSD: [7]int64{0, 0, 0, 0, 0, 10_000_000, 0},
+			LegacyWeekly: []LegacyWeeklyUsageItem{
+				{TokenID: "alice", SeqID: 1, TokenName: "Alice", WeekStart: prevWeekStart, Source: "unattributed", Requests: 1, InputTokens: 100000, CostMicroUSD: 10_000_000},
+				{TokenID: "bob", SeqID: 2, TokenName: "Bob", WeekStart: prevWeekStart, Source: "unattributed", Requests: 2, InputTokens: 150000, CostMicroUSD: 15_000_000},
+				{TokenID: "carol", SeqID: 3, TokenName: "Carol", WeekStart: prevWeekStart, Source: "legacy_migration", Requests: 3, InputTokens: 120000, CostMicroUSD: 12_000_000},
+			},
+		},
+		Buckets: map[string][]*TimeBucket{
+			"alice": {{StartTS: prevBucketTS, Total: 1, Success: 1, InputTokens: 100000, CostMicroUSD: 10_000_000}},
+			"carol": {{StartTS: prevBucketTS, Total: 1, Success: 1, InputTokens: 40000, CostMicroUSD: 4_000_000}},
+		},
+		UpdatedAt: monday,
+	}
+	raw, err := json.Marshal(v1State)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(stateFile, raw, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	st := NewStore()
+	st.SetClock(func() time.Time { return monday })
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: stateFile}); err != nil {
+		t.Fatalf("configure v1 prev-week: %v", err)
+	}
+
+	verify := func(label string, target *Store) {
+		rep := target.QueryUsage("", monday.Add(-7*24*time.Hour).Unix(), monday.Unix())
+		byTok := make(map[string]LegacyWeeklyUsageItem, len(rep.LegacyWeekly))
+		for _, it := range rep.LegacyWeekly {
+			byTok[it.TokenID] = it
+		}
+		a, okA := byTok["alice"]
+		if !okA || !a.OverlapUncertain || a.OverlapBucketCostMicroUSD != 10_000_000 {
+			t.Fatalf("%s: alice expected OverlapUncertain=true OverlapBucketCost=$10, got %+v", label, a)
+		}
+		b, okB := byTok["bob"]
+		if !okB || b.OverlapUncertain || b.OverlapBucketCostMicroUSD != 0 {
+			t.Fatalf("%s: bob (no buckets) expected verified OverlapUncertain=false, got %+v", label, b)
+		}
+		c, okC := byTok["carol"]
+		if !okC || c.OverlapUncertain || c.OverlapBucketCostMicroUSD != 0 {
+			t.Fatalf("%s: carol (legacy_migration) expected verified OverlapUncertain=false, got %+v", label, c)
+		}
+	}
+
+	verify("migrated-live", st)
+	if err := st.PersistNow(); err != nil {
+		t.Fatalf("persist v2: %v", err)
+	}
+
+	// Verify disk persisted ProvenanceVersion == stateVersion and survives reload verbatim.
+	diskRaw, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read disk: %v", err)
+	}
+	var diskState PersistedState
+	if err := json.Unmarshal(diskRaw, &diskState); err != nil {
+		t.Fatalf("unmarshal disk: %v", err)
+	}
+	if diskState.Version != stateVersion || diskState.PreviousWeek == nil || diskState.PreviousWeek.ProvenanceVersion != stateVersion {
+		t.Fatalf("expected disk Version=%d ProvenanceVersion=%d, got v=%d prev=%+v", stateVersion, stateVersion, diskState.Version, diskState.PreviousWeek)
+	}
+
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return monday })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: stateFile}); err != nil {
+		t.Fatalf("reload v2: %v", err)
+	}
+	verify("reloaded-v2", reloaded)
+}

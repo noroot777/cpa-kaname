@@ -16,12 +16,6 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 	}
 	hash, _ := HashKey(ident)
 
-	now := s.now()
-	weekStart, _ := WeekBounds(now)
-	dayIdx := DayIndexInWeek(now)
-	bucketTS := (now.Unix() / BucketSeconds) * BucketSeconds
-	cutoffTS := bucketTS - BucketRetentionSeconds
-
 	effectiveModel := strings.TrimSpace(alias)
 	if effectiveModel == "" {
 		effectiveModel = strings.TrimSpace(model)
@@ -43,6 +37,11 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 	if !exists {
 		return false
 	}
+
+	now := s.now()
+	weekStart, _ := WeekBounds(now)
+	dayIdx := DayIndexInWeek(now)
+	bucketTS := (now.Unix() / BucketSeconds) * BucketSeconds
 
 	// Price against alias first if matched, otherwise upstream model.
 	// Use actual upstream model (when present) for cache accounting semantics (e.g. Claude additive cache).
@@ -70,105 +69,139 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 		reasoning = 0
 	}
 
-	s.rolloverWeekIfNeededLocked(weekStart)
-
+	const weekSeconds = int64(7 * 24 * 3600)
 	entry := s.weekly[tok.ID]
-	if entry == nil || entry.WeekStart != weekStart {
-		entry = &WeeklyLedgerEntry{
-			WeekStart: weekStart,
-			ByModel:   make(map[string]*ModelUsageStats),
-			Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
+	switch {
+	case entry != nil && entry.WeekStart > weekStart:
+		// Monotonic week invariant: a late or clock-stepped event from an earlier week
+		// MUST NEVER regress an already-advanced current-week ledger. If it belongs to
+		// the immediately preceding week, credit its daily spend into previousWeek;
+		// its timestamped 5-minute bucket is still recorded below in sorted order.
+		if !failed && costMicroUSD > 0 && entry.WeekStart-weekStart == weekSeconds && dayIdx >= 0 && dayIdx < 7 {
+			if s.previousWeek == nil || s.previousWeek.WeekStart < weekStart {
+				s.previousWeek = &WeeklyHistory{
+					WeekStart:         weekStart,
+					ProvenanceVersion: stateVersion,
+				}
+			}
+			if s.previousWeek.WeekStart == weekStart {
+				s.previousWeek.DailyMicroUSD[dayIdx] += costMicroUSD
+			}
 		}
-		s.weekly[tok.ID] = entry
-	}
-	rt := ensureWeeklyRuntime(entry)
-
-	if failed {
-		rt.Failed++
-	} else {
-		rt.Requests++
-		rt.UsedMicroUSD += costMicroUSD
-		rt.InputTokens += regIn
-		rt.OutputTokens += outTok
-		rt.CacheReadTokens += cacheRead
-		rt.CacheWriteTokens += cacheWrite
-		rt.ReasoningTokens += reasoning
-		if dayIdx >= 0 && dayIdx < 7 {
-			rt.DailyMicroUSD[dayIdx] += costMicroUSD
+	default:
+		if entry == nil || entry.WeekStart < weekStart {
+			s.rolloverWeekIfNeededLocked(weekStart)
+			entry = &WeeklyLedgerEntry{
+				WeekStart: weekStart,
+				ByModel:   make(map[string]*ModelUsageStats),
+				Runtime:   &WeeklySourceLedger{ByModel: make(map[string]*ModelUsageStats)},
+			}
+			s.weekly[tok.ID] = entry
 		}
-	}
+		rt := ensureWeeklyRuntime(entry)
+		if failed {
+			rt.Failed++
+		} else {
+			rt.Requests++
+			rt.UsedMicroUSD += costMicroUSD
+			rt.InputTokens += regIn
+			rt.OutputTokens += outTok
+			rt.CacheReadTokens += cacheRead
+			rt.CacheWriteTokens += cacheWrite
+			rt.ReasoningTokens += reasoning
+			if dayIdx >= 0 && dayIdx < 7 {
+				rt.DailyMicroUSD[dayIdx] += costMicroUSD
+			}
+		}
 
-	ms := rt.ByModel[effectiveModel]
-	if ms == nil {
-		ms = &ModelUsageStats{Model: effectiveModel}
-		rt.ByModel[effectiveModel] = ms
+		ms := rt.ByModel[effectiveModel]
+		if ms == nil {
+			ms = &ModelUsageStats{Model: effectiveModel}
+			rt.ByModel[effectiveModel] = ms
+		}
+		if failed {
+			ms.Failed++
+		} else {
+			ms.Requests++
+			ms.InputTokens += regIn
+			ms.OutputTokens += outTok
+			ms.CacheReadTokens += cacheRead
+			ms.CacheWriteTokens += cacheWrite
+			ms.ReasoningTokens += reasoning
+			ms.CostMicroUSD += costMicroUSD
+		}
+		syncWeeklyTotals(entry)
 	}
-	if failed {
-		ms.Failed++
-	} else {
-		ms.Requests++
-		ms.InputTokens += regIn
-		ms.OutputTokens += outTok
-		ms.CacheReadTokens += cacheRead
-		ms.CacheWriteTokens += cacheWrite
-		ms.ReasoningTokens += reasoning
-		ms.CostMicroUSD += costMicroUSD
-	}
-	syncWeeklyTotals(entry)
 
 	list := s.buckets[tok.ID]
+	maxTS := bucketTS
+	if len(list) > 0 && list[len(list)-1].StartTS > maxTS {
+		maxTS = list[len(list)-1].StartTS
+	}
+	cutoffTS := maxTS - BucketRetentionSeconds
 	firstValid := 0
-	for firstValid < len(list) && list[firstValid].StartTS < cutoffTS {
+	for firstValid < len(list) && (list[firstValid] == nil || list[firstValid].StartTS < cutoffTS) {
 		firstValid++
 	}
 	if firstValid > 0 {
 		list = append([]*TimeBucket(nil), list[firstValid:]...)
 	}
 
-	var cur *TimeBucket
-	if len(list) > 0 && list[len(list)-1].StartTS == bucketTS {
-		cur = list[len(list)-1]
-	} else {
-		cur = &TimeBucket{
-			StartTS: bucketTS,
-			ByModel: make(map[string]*ModelUsageStats),
+	if bucketTS >= cutoffTS {
+		var cur *TimeBucket
+		list, cur = findOrInsertTimeBucket(list, bucketTS)
+		if cur.ByModel == nil {
+			cur.ByModel = make(map[string]*ModelUsageStats)
 		}
-		list = append(list, cur)
-	}
-	if cur.ByModel == nil {
-		cur.ByModel = make(map[string]*ModelUsageStats)
-	}
-	cur.Total++
-	if failed {
-		cur.Failed++
-	} else {
-		cur.Success++
-		cur.InputTokens += regIn
-		cur.OutputTokens += outTok
-		cur.CacheReadTokens += cacheRead
-		cur.CacheWriteTokens += cacheWrite
-		cur.ReasoningTokens += reasoning
-		cur.CostMicroUSD += costMicroUSD
-	}
-	bms := cur.ByModel[effectiveModel]
-	if bms == nil {
-		bms = &ModelUsageStats{Model: effectiveModel}
-		cur.ByModel[effectiveModel] = bms
-	}
-	if failed {
-		bms.Failed++
-	} else {
-		bms.Requests++
-		bms.InputTokens += regIn
-		bms.OutputTokens += outTok
-		bms.CacheReadTokens += cacheRead
-		bms.CacheWriteTokens += cacheWrite
-		bms.ReasoningTokens += reasoning
-		bms.CostMicroUSD += costMicroUSD
+		cur.Total++
+		if failed {
+			cur.Failed++
+		} else {
+			cur.Success++
+			cur.InputTokens += regIn
+			cur.OutputTokens += outTok
+			cur.CacheReadTokens += cacheRead
+			cur.CacheWriteTokens += cacheWrite
+			cur.ReasoningTokens += reasoning
+			cur.CostMicroUSD += costMicroUSD
+		}
+		bms := cur.ByModel[effectiveModel]
+		if bms == nil {
+			bms = &ModelUsageStats{Model: effectiveModel}
+			cur.ByModel[effectiveModel] = bms
+		}
+		if failed {
+			bms.Failed++
+		} else {
+			bms.Requests++
+			bms.InputTokens += regIn
+			bms.OutputTokens += outTok
+			bms.CacheReadTokens += cacheRead
+			bms.CacheWriteTokens += cacheWrite
+			bms.ReasoningTokens += reasoning
+			bms.CostMicroUSD += costMicroUSD
+		}
 	}
 	s.buckets[tok.ID] = list
 	s.dirtyGen++
 	return true
+}
+
+func findOrInsertTimeBucket(list []*TimeBucket, bucketTS int64) ([]*TimeBucket, *TimeBucket) {
+	idx := sort.Search(len(list), func(i int) bool {
+		return list[i] != nil && list[i].StartTS >= bucketTS
+	})
+	if idx < len(list) && list[idx] != nil && list[idx].StartTS == bucketTS {
+		return list, list[idx]
+	}
+	cur := &TimeBucket{
+		StartTS: bucketTS,
+		ByModel: make(map[string]*ModelUsageStats),
+	}
+	list = append(list, nil)
+	copy(list[idx+1:], list[idx:])
+	list[idx] = cur
+	return list, cur
 }
 
 func (s *Store) rolloverWeekIfNeededLocked(currentWeekStart int64) {

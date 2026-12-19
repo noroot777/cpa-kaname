@@ -265,7 +265,13 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				if legacyWindowMatchesCurrentWeek(lu.Weekly, weekStart, resetsAt, opts.ForceImportUnverifiedUsage) {
 					incomingBaseline := buildLegacyWeeklySource(lu, weekStart, resetsAt, opts.ForceImportUnverifiedUsage)
 					curEntry := stagedWeekly[recCopy.ID]
-					if curEntry == nil || curEntry.WeekStart != weekStart {
+					if curEntry != nil && curEntry.WeekStart > weekStart {
+						// Monotonic week invariant: never regress an already-advanced weekly ledger.
+						res.SkippedWindowUsage++
+						res.SkippedUsage++
+						continue
+					}
+					if curEntry == nil || curEntry.WeekStart < weekStart {
 						curEntry = &WeeklyLedgerEntry{
 							WeekStart: weekStart,
 							ByModel:   make(map[string]*ModelUsageStats),

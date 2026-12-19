@@ -9,6 +9,133 @@ import (
 	"time"
 )
 
+// canonicalStatePath normalizes a state file path by resolving symlinks (including
+// symlinked parent directories or symlinked intermediate segments before ..) and
+// cleaning redundant path components (/./, /sub/../, //).
+func canonicalStatePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		p = DefaultPluginConfig().StateFile
+	}
+	if !filepath.IsAbs(p) {
+		if wd, err := os.Getwd(); err == nil {
+			p = wd + string(os.PathSeparator) + p
+		}
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		return filepath.Clean(resolved)
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	} else {
+		p = filepath.Clean(p)
+	}
+	var suffix []string
+	cur := p
+	for {
+		dir := filepath.Dir(cur)
+		base := filepath.Base(cur)
+		if dir == cur {
+			break
+		}
+		suffix = append(suffix, base)
+		if resolvedDir, err := filepath.EvalSymlinks(dir); err == nil {
+			parts := make([]string, 0, 1+len(suffix))
+			parts = append(parts, resolvedDir)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			return filepath.Clean(filepath.Join(parts...))
+		}
+		cur = dir
+	}
+	return filepath.Clean(p)
+}
+
+// isSameStateFile reports whether two state paths refer to the same underlying file,
+// covering relative/unclean spellings, symlinks, and filesystem inode identity.
+func isSameStateFile(a, b string) bool {
+	if strings.TrimSpace(a) == "" || strings.TrimSpace(b) == "" {
+		return false
+	}
+	ca := canonicalStatePath(a)
+	cb := canonicalStatePath(b)
+	if ca == cb {
+		return true
+	}
+	if fiA, errA := os.Stat(ca); errA == nil {
+		if fiB, errB := os.Stat(cb); errB == nil && os.SameFile(fiA, fiB) {
+			return true
+		}
+	}
+	if dirA, errA := os.Stat(filepath.Dir(ca)); errA == nil {
+		if dirB, errB := os.Stat(filepath.Dir(cb)); errB == nil && os.SameFile(dirA, dirB) && filepath.Base(ca) == filepath.Base(cb) {
+			return true
+		}
+	}
+	return false
+}
+
+// normalizeSortedBuckets clones non-nil buckets, sorts them ascending by StartTS,
+// and merges any duplicate StartTS entries so retention pruning and lookup invariants hold.
+func normalizeSortedBuckets(raw []*TimeBucket) []*TimeBucket {
+	if len(raw) == 0 {
+		return nil
+	}
+	cloned := make([]*TimeBucket, 0, len(raw))
+	for _, b := range raw {
+		if b != nil {
+			cloned = append(cloned, cloneTimeBucket(b))
+		}
+	}
+	if len(cloned) <= 1 {
+		return cloned
+	}
+	sort.SliceStable(cloned, func(i, j int) bool {
+		return cloned[i].StartTS < cloned[j].StartTS
+	})
+	merged := make([]*TimeBucket, 0, len(cloned))
+	for _, b := range cloned {
+		if n := len(merged); n > 0 && merged[n-1].StartTS == b.StartTS {
+			dst := merged[n-1]
+			dst.Total += b.Total
+			dst.Success += b.Success
+			dst.Failed += b.Failed
+			dst.InputTokens += b.InputTokens
+			dst.OutputTokens += b.OutputTokens
+			dst.CacheReadTokens += b.CacheReadTokens
+			dst.CacheWriteTokens += b.CacheWriteTokens
+			dst.ReasoningTokens += b.ReasoningTokens
+			dst.CostMicroUSD += b.CostMicroUSD
+			if dst.ByModel == nil && len(b.ByModel) > 0 {
+				dst.ByModel = make(map[string]*ModelUsageStats, len(b.ByModel))
+			}
+			for mName, ms := range b.ByModel {
+				if ms == nil {
+					continue
+				}
+				agg := dst.ByModel[mName]
+				if agg == nil {
+					cp := *ms
+					dst.ByModel[mName] = &cp
+					continue
+				}
+				agg.Requests += ms.Requests
+				agg.Failed += ms.Failed
+				agg.InputTokens += ms.InputTokens
+				agg.OutputTokens += ms.OutputTokens
+				agg.CacheReadTokens += ms.CacheReadTokens
+				agg.CacheWriteTokens += ms.CacheWriteTokens
+				agg.ReasoningTokens += ms.ReasoningTokens
+				agg.CostMicroUSD += ms.CostMicroUSD
+			}
+		} else {
+			merged = append(merged, b)
+		}
+	}
+	return merged
+}
+
 func writeStateFile(path string, snapshot PersistedState) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
@@ -63,17 +190,20 @@ func (s *Store) pruneExpiredBuckets() {
 	s.mu.Lock()
 	pruned := false
 	for id, list := range s.buckets {
-		firstValid := 0
-		for firstValid < len(list) && (list[firstValid] == nil || list[firstValid].StartTS < cutoffTS) {
-			firstValid++
-		}
-		if firstValid > 0 {
-			pruned = true
-			if firstValid >= len(list) {
-				delete(s.buckets, id)
-			} else {
-				s.buckets[id] = append([]*TimeBucket(nil), list[firstValid:]...)
+		kept := make([]*TimeBucket, 0, len(list))
+		for _, b := range list {
+			if b == nil || b.StartTS < cutoffTS {
+				pruned = true
+				continue
 			}
+			kept = append(kept, b)
+		}
+		if len(kept) == 0 {
+			if len(list) > 0 {
+				delete(s.buckets, id)
+			}
+		} else if len(kept) != len(list) {
+			s.buckets[id] = kept
 		}
 	}
 	if pruned {

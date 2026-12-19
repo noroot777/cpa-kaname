@@ -170,9 +170,14 @@ export default function UsageOverview() {
             <section className="billing-panel">
               <div className="billing-panel-header">
                 <h2>{t("usage.migratedWeeklyTitle")}</h2>
-                <span className="billing-badge billing-mono">
-                  {t("common.requests", { count: formatNum(legacyTotals.calls) })} · {formatCompact(legacyTotals.tokens)} tokens · {usd(legacyTotals.cost)}
-                </span>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                  {legacyWeekly.some((item) => item.overlap_uncertain) && (
+                    <span className="billing-badge warning">{t("usage.overlapUncertainHeader")}</span>
+                  )}
+                  <span className="billing-badge billing-mono">
+                    {t("common.requests", { count: formatNum(legacyTotals.calls) })} · {formatCompact(legacyTotals.tokens)} tokens · {usd(legacyTotals.cost)}
+                  </span>
+                </div>
               </div>
               <div className="billing-table-wrap">
                 <table className="billing-table">
@@ -198,6 +203,11 @@ export default function UsageOverview() {
                           <span className="billing-badge">
                             {item.source === "unattributed" ? t("usage.sourceUnattributed") : t("usage.sourceLegacy")}
                           </span>
+                          {item.overlap_uncertain && (
+                            <span className="billing-badge warning" style={{ marginLeft: 6 }}>
+                              {t("usage.overlapUncertain", { cost: usd(item.overlap_bucket_cost_micro_usd ?? 0) })}
+                            </span>
+                          )}
                           <small className="billing-mono">{formatDateTime(item.week_start)}</small>
                         </td>
                         <td className="billing-mono">{formatNum(item.requests)}</td>

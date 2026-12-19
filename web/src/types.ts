@@ -100,6 +100,8 @@ export interface LegacyWeeklyUsageItem {
   cache_read_tokens: number;
   cache_write_tokens: number;
   cost_micro_usd: number;
+  overlap_uncertain?: boolean;
+  overlap_bucket_cost_micro_usd?: number;
   models?: ModelUsageStats[];
 }
 

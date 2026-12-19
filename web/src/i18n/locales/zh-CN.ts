@@ -217,6 +217,8 @@ const zhCN = {
   "usage.migratedCostTag": "另含按周汇总 {{amount}}",
   "usage.sourceLegacy": "旧版迁移",
   "usage.sourceUnattributed": "升级前账本（来源未知）",
+  "usage.overlapUncertain": "旧归档待核对（可能与同周实时桶 {cost} 重叠）",
+  "usage.overlapUncertainHeader": "含待核对旧归档",
   "usage.colSourceWeek": "来源 / 周起始",
 
   // Settings view
