@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -302,15 +303,26 @@ func TestConfigureNonExistentSymlinkParentTraversalPreservesPOSIXTarget(t *testi
 		t.Fatalf("unrelated key from lex/state.json must NOT authenticate against real/state.json")
 	}
 
-	// Symlink loop, '..' through a non-existent dir, and non-directory intermediate must all error cleanly.
+	// Symlink loop, '..' through a non-existent dir, trailing '.' / '..', and non-directory intermediates must all error cleanly.
 	loopA := filepath.Join(baseDir, "loopA")
 	loopB := filepath.Join(baseDir, "loopB")
 	_ = os.Symlink(loopB, loopA)
 	_ = os.Symlink(loopA, loopB)
+	fileLink := filepath.Join(lexDir, "file-link")
+	_ = os.Symlink(unrelatedPath, fileLink)
+	badTargetLink := filepath.Join(lexDir, "bad-dot-target")
+	_ = os.Symlink(unrelatedPath+"/.", badTargetLink)
 	badPaths := []string{
 		filepath.Join(loopA, "state.json"),
 		realDir + "/missing_dir/../state.json",
 		unrelatedPath + "/child/state.json",
+		unrelatedPath + "/.",
+		unrelatedPath + "/",
+		fileLink + "/.",
+		fileLink + "/./child",
+		badTargetLink,
+		realDir + "/.",
+		realDir + "/..",
 	}
 	for _, bp := range badPaths {
 		if err := st.Configure(PluginConfig{Enabled: true, StateFile: bp}); err == nil {
@@ -319,5 +331,136 @@ func TestConfigureNonExistentSymlinkParentTraversalPreservesPOSIXTarget(t *testi
 	}
 	if st.statePath != expectedReal {
 		t.Fatalf("failed Configure must preserve existing statePath %q, got %q", expectedReal, st.statePath)
+	}
+}
+
+type fakeFileInfo struct {
+	name string
+	mode os.FileMode
+}
+
+func (f fakeFileInfo) Name() string       { return f.name }
+func (f fakeFileInfo) Size() int64        { return 0 }
+func (f fakeFileInfo) Mode() os.FileMode  { return f.mode }
+func (f fakeFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeFileInfo) Sys() any           { return nil }
+
+func TestResolveStatePathWindowsSeparatorEquivalence(t *testing.T) {
+	isWinSep := func(c byte) bool { return c == '\\' || c == '/' }
+	winVol := func(p string) string {
+		if len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':' {
+			return p[:2]
+		}
+		if len(p) >= 2 && isWinSep(p[0]) && isWinSep(p[1]) {
+			// UNC \\server\share
+			rest := p[2:]
+			i := 0
+			for i < len(rest) && !isWinSep(rest[i]) {
+				i++
+			}
+			if i == 0 || i >= len(rest) {
+				return ""
+			}
+			j := i + 1
+			for j < len(rest) && !isWinSep(rest[j]) {
+				j++
+			}
+			if j == i+1 {
+				return ""
+			}
+			return p[:2+j]
+		}
+		return ""
+	}
+
+	dirs := map[string]bool{
+		`C:\review`:          true,
+		`C:\review\lex`:      true,
+		`C:\review\real`:     true,
+		`C:\review\real\sub`: true,
+	}
+	files := map[string]bool{
+		`C:\review\lex\state.json`: true,
+	}
+	links := map[string]string{
+		`C:\review\lex\link`:     `\??\C:\review\real\sub`,
+		`C:\review\lex\rel-link`: `../real/sub`,
+	}
+
+	env := pathResolveEnv{
+		sep:        '\\',
+		isWindows:  true,
+		isSep:      isWinSep,
+		volumeName: winVol,
+		getwd:      func() (string, error) { return `C:\review`, nil },
+		evalSymlinks: func(p string) (string, error) {
+			return p, nil
+		},
+		abs: func(p string) (string, error) {
+			if strings.EqualFold(p, "C:.") {
+				return `C:\review`, nil
+			}
+			return p, nil
+		},
+		lstat: func(p string) (os.FileInfo, error) {
+			if _, ok := links[p]; ok {
+				return fakeFileInfo{name: p, mode: os.ModeSymlink}, nil
+			}
+			if dirs[p] {
+				return fakeFileInfo{name: p, mode: os.ModeDir}, nil
+			}
+			if files[p] {
+				return fakeFileInfo{name: p, mode: 0o600}, nil
+			}
+			return nil, os.ErrNotExist
+		},
+		readlink: func(p string) (string, error) {
+			if target, ok := links[p]; ok {
+				return target, nil
+			}
+			return "", os.ErrNotExist
+		},
+	}
+
+	// All equivalent Windows separator/case/relative spellings crossing lex\link\..\state.json
+	// MUST resolve identically to C:\review\real\state.json (NEVER C:\review\lex\state.json!).
+	equivalents := []string{
+		`C:\review\lex\link\..\state.json`,
+		`C:/review/lex/link/../state.json`,
+		`c:/review/lex/link/../state.json`,
+		`C:\review/lex\link/../state.json`,
+		`C:/review/lex/rel-link/../state.json`,
+		`C:\review\lex\rel-link\..\state.json`,
+		`lex/link/../state.json`,
+		`lex\link\..\state.json`,
+		`/review/lex/link/../state.json`,
+		`\review\lex\link\..\state.json`,
+		`C:lex/link/../state.json`,
+	}
+	const want = `C:\review\real\state.json`
+	for _, raw := range equivalents {
+		got, err := resolveStatePathWith(raw, env)
+		if err != nil {
+			t.Fatalf("resolveStatePathWith(%q) unexpected error: %v", raw, err)
+		}
+		if got != want {
+			t.Fatalf("resolveStatePathWith(%q) = %q, want %q", raw, got, want)
+		}
+	}
+
+	// Forward-slash trailing separator, trailing '.', non-existent '..' traversal, and file-as-dir must fail.
+	invalid := []string{
+		`C:/review/real/state.json/`,
+		`C:\review\real\state.json\`,
+		`C:/review/lex/state.json/.`,
+		`C:\review\lex\state.json\.`,
+		`C:/review/real/missing/../state.json`,
+		`C:/review/lex/state.json/child/state.json`,
+	}
+	for _, raw := range invalid {
+		if got, err := resolveStatePathWith(raw, env); err == nil {
+			t.Fatalf("resolveStatePathWith(%q) expected error, got %q", raw, got)
+		}
 	}
 }
