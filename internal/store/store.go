@@ -195,6 +195,7 @@ func (s *Store) Configure(cfg PluginConfig) error {
 	var nextSettings BillingSettings
 	nextSeqID := 1
 
+	upgradedSchema := false
 	if loaded != nil {
 		nextSettings = normalizeSettings(loaded.Settings)
 		nextSeqID = loaded.NextSeqID
@@ -216,16 +217,6 @@ func (s *Store) Configure(cfg PluginConfig) error {
 				nextByHash[cp.KeyHash] = &cp
 			}
 		}
-		for id, entry := range loaded.Weekly {
-			if entry != nil {
-				cp := cloneWeeklyEntry(entry)
-				ensureWeeklyRuntime(cp)
-				nextWeekly[id] = cp
-			}
-		}
-		if loaded.PreviousWeek != nil {
-			nextPrev = cloneWeeklyHistory(loaded.PreviousWeek)
-		}
 		for id, list := range loaded.Buckets {
 			cloned := make([]*TimeBucket, 0, len(list))
 			for _, b := range list {
@@ -234,6 +225,18 @@ func (s *Store) Configure(cfg PluginConfig) error {
 				}
 			}
 			nextBuckets[id] = cloned
+		}
+		for id, entry := range loaded.Weekly {
+			if entry != nil {
+				cp := cloneWeeklyEntry(entry)
+				if upgradePreProvenanceEntry(cp, nextBuckets[id]) {
+					upgradedSchema = true
+				}
+				nextWeekly[id] = cp
+			}
+		}
+		if loaded.PreviousWeek != nil {
+			nextPrev = cloneWeeklyHistory(loaded.PreviousWeek)
 		}
 	} else {
 		nextSettings = defaultSettings()
@@ -271,8 +274,14 @@ func (s *Store) Configure(cfg PluginConfig) error {
 	s.previousWeek = nextPrev
 	s.buckets = nextBuckets
 	s.rrCounters = make(map[string]int)
-	s.dirtyGen = 0
-	s.flushedGen = 0
+	if upgradedSchema {
+		// Mark dirty so the upgraded Runtime/Unattributed provenance split is persisted to disk.
+		s.dirtyGen = 1
+		s.flushedGen = 0
+	} else {
+		s.dirtyGen = 0
+		s.flushedGen = 0
+	}
 	s.mu.Unlock()
 	return nil
 }

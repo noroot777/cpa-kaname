@@ -338,12 +338,17 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 			}
 		}
 
+		stagedPrevWeek := s.previousWeek
+		if len(importedLegacyBaselines) > 0 {
+			// Archive pre-import previous-week entries BEFORE they are replaced by current-week entries.
+			stagedPrevWeek = archivePreviousWeek(weekStart, s.previousWeek, stagedTokens, s.weekly)
+		}
 		snapshot := buildPersistedState(
 			stagedSeqID,
 			stagedSettings,
 			stagedTokens,
 			stagedWeekly,
-			s.previousWeek,
+			stagedPrevWeek,
 			s.buckets,
 			now.UTC(),
 		)
@@ -362,6 +367,10 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 				s.tokensByHash[finalRec.KeyHash] = &finalRec
 			}
 			nowWeekStart, _ := WeekBounds(s.now())
+			if len(importedLegacyBaselines) > 0 && nowWeekStart == weekStart {
+				// Archive any live previous-week entries BEFORE replacing them with current-week entries.
+				s.previousWeek = archivePreviousWeek(weekStart, s.previousWeek, s.tokens, s.weekly)
+			}
 			for id, baseline := range importedLegacyBaselines {
 				// Never publish a pre-rollover baseline if the weekly boundary advanced during disk write.
 				if nowWeekStart > weekStart {
@@ -380,8 +389,6 @@ func (s *Store) ImportLegacyPolicyState(opts LegacyImportOptions) (LegacyImportR
 					s.weekly[id] = live
 				}
 				ensureWeeklyRuntime(live)
-				// Update ONLY LegacyBaseline; live.Runtime (including any concurrent RecordUsage)
-				// is untouched, and syncWeeklyTotals recomputes consistent Total = Runtime + LegacyBaseline.
 				live.LegacyBaseline = cloneWeeklySource(baseline)
 				syncWeeklyTotals(live)
 			}

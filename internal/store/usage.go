@@ -172,47 +172,7 @@ func (s *Store) RecordUsage(apiKeyOrID, alias, model string, failed bool, detail
 }
 
 func (s *Store) rolloverWeekIfNeededLocked(currentWeekStart int64) {
-	prevWeekStart := currentWeekStart - 7*24*3600
-	var aggregated [7]int64
-	foundPrev := false
-	archivedLegacy := make([]LegacyWeeklyUsageItem, 0)
-	for id, entry := range s.weekly {
-		if entry != nil && entry.WeekStart == prevWeekStart {
-			foundPrev = true
-			for i := 0; i < 7; i++ {
-				aggregated[i] += entry.DailyMicroUSD[i]
-			}
-			if tok := s.tokens[id]; tok != nil {
-				archivedLegacy = append(archivedLegacy, projectNonTimestampedWeeklyItems(tok, entry, s.buckets[id])...)
-			}
-		}
-	}
-	if !foundPrev {
-		return
-	}
-	if s.previousWeek == nil || s.previousWeek.WeekStart < prevWeekStart {
-		s.previousWeek = &WeeklyHistory{
-			WeekStart:     prevWeekStart,
-			DailyMicroUSD: aggregated,
-			LegacyWeekly:  archivedLegacy,
-		}
-		return
-	}
-	// If previousWeek already exists for prevWeekStart (e.g. a token rolled over earlier),
-	// merge any additional tokens' non-timestamped weekly summaries not yet archived.
-	if s.previousWeek.WeekStart == prevWeekStart && len(archivedLegacy) > 0 {
-		seen := make(map[string]struct{}, len(s.previousWeek.LegacyWeekly))
-		for _, it := range s.previousWeek.LegacyWeekly {
-			seen[it.TokenID+"|"+it.Source] = struct{}{}
-		}
-		for _, it := range archivedLegacy {
-			key := it.TokenID + "|" + it.Source
-			if _, ok := seen[key]; !ok {
-				s.previousWeek.LegacyWeekly = append(s.previousWeek.LegacyWeekly, it)
-				seen[key] = struct{}{}
-			}
-		}
-	}
+	s.previousWeek = archivePreviousWeek(currentWeekStart, s.previousWeek, s.tokens, s.weekly)
 }
 
 // QueryUsage aggregates 5-minute buckets over [startTS, endTS] into an adaptive display interval.
@@ -277,7 +237,7 @@ func (s *Store) QueryUsage(tokenID string, startTS, endTS int64) UsageReportResp
 			continue
 		}
 		if entry := s.weekly[id]; entry != nil {
-			for _, it := range projectNonTimestampedWeeklyItems(tok, entry, s.buckets[id]) {
+			for _, it := range projectNonTimestampedWeeklyItems(tok, entry) {
 				addLegacyItem(it)
 			}
 		}
