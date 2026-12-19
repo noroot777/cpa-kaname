@@ -70,6 +70,18 @@ export function setSession(baseUrl: string, secretKey: string, persistCache = tr
   return current;
 }
 
+/** Publish a session only if no newer session change occurred since expectedGen. */
+export function setSessionIfGeneration(
+  expectedGen: number,
+  baseUrl: string,
+  secretKey: string,
+  persistCache = true,
+): boolean {
+  if (sessionGeneration !== expectedGen) return false;
+  setSession(baseUrl, secretKey, persistCache);
+  return true;
+}
+
 export function clearSession(): void {
   sessionGeneration++;
   current = null;
@@ -81,6 +93,12 @@ export function clearSession(): void {
 export function clearSessionIfGeneration(expectedGen: number): void {
   if (sessionGeneration !== expectedGen) return;
   clearSession();
+}
+
+/** Clear stored session cache only if no newer session change occurred since expectedGen. */
+export function clearSessionCacheIfGeneration(expectedGen: number): void {
+  if (sessionGeneration !== expectedGen) return;
+  if (!IS_MOCK) saveSessionCache(null);
 }
 
 export function getSession(): Session | null {
@@ -108,6 +126,7 @@ export async function verifyCredentials(
   baseUrl: string,
   secretKey: string,
   timeoutMs = VERIFY_TIMEOUT_MS,
+  externalSignal?: AbortSignal,
 ): Promise<Session> {
   const candidate: Session = {
     baseUrl: normalizeBaseUrl(baseUrl),
@@ -117,7 +136,20 @@ export async function verifyCredentials(
   if (!candidate.secretKey) throw new Error(translate("error.notLoggedIn"));
 
   const ac = new AbortController();
-  const timer = globalThis.setTimeout(() => ac.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => ac.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      ac.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = globalThis.setTimeout(() => {
+    timedOut = true;
+    ac.abort();
+  }, timeoutMs);
+
   try {
     const res = await fetch(`${candidate.baseUrl}/v0/management/plugins/cpa-kaname/status`, {
       headers: { Authorization: `Bearer ${candidate.secretKey}` },
@@ -133,34 +165,43 @@ export async function verifyCredentials(
     }
     return candidate;
   } catch (err) {
-    if (ac.signal.aborted) {
+    if (timedOut) {
       throw new Error(translate("error.requestTimeout"));
     }
     throw err;
   } finally {
     globalThis.clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener("abort", onExternalAbort);
   }
 }
 
-export async function verifySession(): Promise<Session> {
+export async function verifySession(signal?: AbortSignal): Promise<Session> {
   if (IS_MOCK && current) return current;
   const s = current;
   if (!s) throw new Error(translate("error.notLoggedIn"));
-  return verifyCredentials(s.baseUrl, s.secretKey);
+  return verifyCredentials(s.baseUrl, s.secretKey, VERIFY_TIMEOUT_MS, signal);
 }
 
-export async function bootstrapFromPanel(): Promise<boolean> {
+/**
+ * Attempt automatic panel-key authentication guarded by AbortSignal and session generation
+ * so overlapping/superseded bootstraps (e.g. StrictMode double-mount or manual login/logout)
+ * can never overwrite or clear a newer session.
+ */
+export async function bootstrapFromPanel(signal?: AbortSignal): Promise<boolean> {
   if (IS_MOCK) return true;
+  const startGen = getSessionGeneration();
+
+  const isStale = () => Boolean(signal?.aborted) || getSessionGeneration() !== startGen;
 
   // 1. Reuse CPA Management Center's saved management key (enc::v2:: or enc::v1::).
   const panelAuth = readPanelAuth();
   if (panelAuth) {
     try {
-      const verified = await verifyCredentials(panelAuth.apiBase, panelAuth.managementKey);
-      setSession(verified.baseUrl, verified.secretKey, false);
-      return true;
+      const verified = await verifyCredentials(panelAuth.apiBase, panelAuth.managementKey, VERIFY_TIMEOUT_MS, signal);
+      if (isStale()) return false;
+      return setSessionIfGeneration(startGen, verified.baseUrl, verified.secretKey, false);
     } catch {
-      // Fall through to sessionStorage cache or manual login.
+      if (isStale()) return false;
     }
   }
 
@@ -168,11 +209,12 @@ export async function bootstrapFromPanel(): Promise<boolean> {
   const cached = loadSessionCache();
   if (cached) {
     try {
-      const verified = await verifyCredentials(cached.baseUrl, cached.secretKey);
-      setSession(verified.baseUrl, verified.secretKey, false);
-      return true;
+      const verified = await verifyCredentials(cached.baseUrl, cached.secretKey, VERIFY_TIMEOUT_MS, signal);
+      if (isStale()) return false;
+      return setSessionIfGeneration(startGen, verified.baseUrl, verified.secretKey, false);
     } catch {
-      saveSessionCache(null);
+      if (isStale()) return false;
+      clearSessionCacheIfGeneration(startGen);
     }
   }
 

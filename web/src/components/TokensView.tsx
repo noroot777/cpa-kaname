@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { QuotaView } from "../types";
 import { dashboardApi } from "../api/client";
+import { getSessionGeneration } from "../store/session";
 import {
   formatCompact,
   formatNum,
@@ -38,35 +39,41 @@ export default function TokensView({ toast }: Props) {
   const [createdPlain, setCreatedPlain] = useState<{ name: string; key: string } | null>(null);
 
   const deleteDialogRef = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
+  const deleteInstanceRef = useRef(0);
   const loadSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
     loadSeqRef.current += 1;
     const seq = loadSeqRef.current;
+    const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const ac = new AbortController();
     loadAbortRef.current = ac;
 
     try {
       const snap = await dashboardApi.listTokens(ac.signal);
-      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || ac.signal.aborted || seq !== loadSeqRef.current || getSessionGeneration() !== startGen) return;
       setTokens(snap.data);
       setBaseMicroUsd(snap.base_micro_usd);
       setError("");
     } catch (e) {
-      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || ac.signal.aborted || seq !== loadSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
-      if (!ac.signal.aborted && seq === loadSeqRef.current) {
+      if (mountedRef.current && !ac.signal.aborted && seq === loadSeqRef.current && getSessionGeneration() === startGen) {
         setLoading(false);
       }
     }
   }, [t]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
     return () => {
+      mountedRef.current = false;
+      deleteInstanceRef.current += 1;
       loadSeqRef.current += 1;
       loadAbortRef.current?.abort();
     };
@@ -98,6 +105,7 @@ export default function TokensView({ toast }: Props) {
 
   async function toggleStatus(tok: QuotaView) {
     if (saving) return;
+    const startGen = getSessionGeneration();
     setSaving(true);
     try {
       await dashboardApi.updateToken({
@@ -105,16 +113,21 @@ export default function TokensView({ toast }: Props) {
         expected_revision: tok.revision,
         status: tok.status === "active" ? "disabled" : "active",
       });
+      if (!mountedRef.current || getSessionGeneration() !== startGen) return;
       await load();
+      if (!mountedRef.current || getSessionGeneration() !== startGen) return;
       toast(
         tok.status === "active"
           ? t("tokens.toastDisabled", { name: tok.name })
           : t("tokens.toastEnabled", { name: tok.name }),
       );
     } catch (e) {
+      if (!mountedRef.current || getSessionGeneration() !== startGen) return;
       toast(e instanceof Error ? e.message : t("common.actionFailed"));
     } finally {
-      setSaving(false);
+      if (mountedRef.current && getSessionGeneration() === startGen) {
+        setSaving(false);
+      }
     }
   }
 
@@ -133,17 +146,31 @@ export default function TokensView({ toast }: Props) {
 
   async function confirmDelete() {
     if (!deleting || saving) return;
+    const targetId = deleting.token_id;
+    const delInstance = deleteInstanceRef.current;
+    const startGen = getSessionGeneration();
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
+    const isCurrentDialog = () => isSameSession() && deleteInstanceRef.current === delInstance;
+
     setSaving(true);
     try {
-      await dashboardApi.deleteToken(deleting.token_id);
-      deleteDialogRef.current?.close();
-      setDeleting(null);
-      await load();
-      toast(t("tokens.toastDeleted"));
+      await dashboardApi.deleteToken(targetId);
+      if (isCurrentDialog()) {
+        deleteDialogRef.current?.close();
+        setDeleting(null);
+      }
+      if (isSameSession()) {
+        await load();
+        if (isSameSession()) toast(t("tokens.toastDeleted"));
+      }
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("common.deleteFailed"));
+      if (isSameSession()) {
+        toast(e instanceof Error ? e.message : t("common.deleteFailed"));
+      }
     } finally {
-      setSaving(false);
+      if (isCurrentDialog()) {
+        setSaving(false);
+      }
     }
   }
 
@@ -320,6 +347,8 @@ export default function TokensView({ toast }: Props) {
                             type="button"
                             className="billing-button text danger-text"
                             onClick={() => {
+                              deleteInstanceRef.current += 1;
+                              setSaving(false);
                               setDeleting(tok);
                               deleteDialogRef.current?.showModal();
                             }}
@@ -372,7 +401,17 @@ export default function TokensView({ toast }: Props) {
       />
 
       {/* Delete Confirmation Modal */}
-      <dialog ref={deleteDialogRef} className="billing-dialog" style={{ width: "min(440px, calc(100% - 28px))" }} aria-labelledby="delete-title">
+      <dialog
+        ref={deleteDialogRef}
+        className="billing-dialog"
+        style={{ width: "min(440px, calc(100% - 28px))" }}
+        aria-labelledby="delete-title"
+        onClose={() => {
+          deleteInstanceRef.current += 1;
+          setSaving(false);
+          setDeleting(null);
+        }}
+      >
         <h2 id="delete-title">{t("tokens.deleteTitle", { name: deleting?.name || t("tokens.deleteFallbackName") })}</h2>
         <p className="billing-note">{t("tokens.deleteHint")}</p>
         <div className="billing-actions">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { UsageReportResponse } from "../types";
 import { dashboardApi } from "../api/client";
+import { getSessionGeneration } from "../store/session";
 import { formatCompact, formatDateTime, formatNum, tokenTotal, usd } from "../lib/format";
 import { useT, type MessageKey } from "../i18n";
 import UsageHistogram from "./UsageHistogram";
@@ -25,6 +26,7 @@ export default function UsageOverview() {
   const load = useCallback(async (h: number) => {
     reqSeqRef.current += 1;
     const seq = reqSeqRef.current;
+    const startGen = getSessionGeneration();
     abortRef.current?.abort();
     const ac = new AbortController();
     abortRef.current = ac;
@@ -33,14 +35,14 @@ export default function UsageOverview() {
     try {
       const end = Math.floor(Date.now() / 60_000) * 60;
       const res = await dashboardApi.usage({ start_ts: end - h * 3600, end_ts: end }, ac.signal);
-      if (ac.signal.aborted || seq !== reqSeqRef.current) return;
+      if (ac.signal.aborted || seq !== reqSeqRef.current || getSessionGeneration() !== startGen) return;
       setReport(res);
       setError("");
     } catch (e) {
-      if (ac.signal.aborted || seq !== reqSeqRef.current) return;
+      if (ac.signal.aborted || seq !== reqSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("common.loadFailed"));
     } finally {
-      if (!ac.signal.aborted && seq === reqSeqRef.current) {
+      if (!ac.signal.aborted && seq === reqSeqRef.current && getSessionGeneration() === startGen) {
         setLoading(false);
       }
     }

@@ -109,7 +109,11 @@ func ComputeUsageCostWithSemantics(prices []ModelPrice, priceModel, semanticMode
 		rawInput = 0
 	}
 
-	if isCacheAdditiveModel(semanticModel) || isCacheAdditiveModel(priceModel) {
+	effectiveSemantic := strings.TrimSpace(semanticModel)
+	if effectiveSemantic == "" {
+		effectiveSemantic = priceModel
+	}
+	if isCacheAdditiveModel(effectiveSemantic) {
 		regularInput = rawInput
 	} else {
 		if cacheRead > rawInput {

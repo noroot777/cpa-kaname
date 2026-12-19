@@ -104,8 +104,10 @@ func DecodePluginConfig(raw []byte) (PluginConfig, error) {
 }
 
 // Configure validates candidate config and state before swapping live runtime state.
-// If reading, parsing, or initializing the new state file fails, existing runtime state
-// and any active background flusher remain untouched.
+// For same-path reconfigures, pending in-memory usage is flushed and live runtime ledgers
+// are preserved so unflushed or concurrent usage is never overwritten by an older disk copy.
+// If reading, parsing, or initializing a new state file fails, existing runtime state and
+// any active background flusher remain untouched.
 func (s *Store) Configure(cfg PluginConfig) error {
 	statePath := strings.TrimSpace(cfg.StateFile)
 	if statePath == "" {
@@ -115,6 +117,47 @@ func (s *Store) Configure(cfg PluginConfig) error {
 		if abs, err := filepath.Abs(statePath); err == nil {
 			statePath = abs
 		}
+	}
+
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+
+	s.mu.RLock()
+	samePath := s.statePath != "" && s.statePath == statePath
+	hasDirty := s.dirtyGen > s.flushedGen
+	dirtyGen := s.dirtyGen
+	var liveSnapshot PersistedState
+	if samePath && hasDirty {
+		liveSnapshot = s.buildPersistedStateLocked()
+	}
+	s.mu.RUnlock()
+
+	if samePath {
+		if hasDirty {
+			if err := writeStateFile(statePath, liveSnapshot); err != nil {
+				return err
+			}
+			s.mu.Lock()
+			if dirtyGen > s.flushedGen {
+				s.flushedGen = dirtyGen
+			}
+			s.enabled = cfg.Enabled
+			s.mu.Unlock()
+			return nil
+		}
+		// Validate that the existing state file is still readable and valid JSON.
+		if raw, err := os.ReadFile(statePath); err == nil {
+			var check PersistedState
+			if err := json.Unmarshal(raw, &check); err != nil {
+				return fmt.Errorf("parse state file %s: %w", statePath, err)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("read state file %s: %w", statePath, err)
+		}
+		s.mu.Lock()
+		s.enabled = cfg.Enabled
+		s.mu.Unlock()
+		return nil
 	}
 
 	var loaded *PersistedState
@@ -185,9 +228,6 @@ func (s *Store) Configure(cfg PluginConfig) error {
 		}
 	}
 
-	s.persistMu.Lock()
-	defer s.persistMu.Unlock()
-
 	if loaded == nil {
 		initialSnapshot := buildPersistedState(
 			nextSeqID,
@@ -239,10 +279,12 @@ func (s *Store) StartFlusher() {
 		for {
 			select {
 			case <-ticker.C:
+				s.pruneExpiredBuckets()
 				if s.hasPendingDirty() {
 					_ = s.PersistNow()
 				}
 			case <-stopCh:
+				s.pruneExpiredBuckets()
 				if s.hasPendingDirty() {
 					_ = s.PersistNow()
 				}
@@ -366,15 +408,57 @@ func writeStateFile(path string, snapshot PersistedState) error {
 }
 
 func (s *Store) buildPersistedStateLocked() PersistedState {
+	now := s.now().UTC()
+	cutoffTS := (now.Unix()/BucketSeconds)*BucketSeconds - BucketRetentionSeconds
 	return buildPersistedState(
 		s.nextSeqID,
 		s.settings,
 		s.tokens,
 		s.weekly,
 		s.previousWeek,
-		s.buckets,
-		s.now().UTC(),
+		pruneBucketMapSnapshot(s.buckets, cutoffTS),
+		now,
 	)
+}
+
+func pruneBucketMapSnapshot(bucketMap map[string][]*TimeBucket, cutoffTS int64) map[string][]*TimeBucket {
+	out := make(map[string][]*TimeBucket, len(bucketMap))
+	for id, list := range bucketMap {
+		kept := make([]*TimeBucket, 0, len(list))
+		for _, b := range list {
+			if b != nil && b.StartTS >= cutoffTS {
+				kept = append(kept, b)
+			}
+		}
+		if len(kept) > 0 {
+			out[id] = kept
+		}
+	}
+	return out
+}
+
+func (s *Store) pruneExpiredBuckets() {
+	cutoffTS := (s.now().Unix()/BucketSeconds)*BucketSeconds - BucketRetentionSeconds
+	s.mu.Lock()
+	pruned := false
+	for id, list := range s.buckets {
+		firstValid := 0
+		for firstValid < len(list) && (list[firstValid] == nil || list[firstValid].StartTS < cutoffTS) {
+			firstValid++
+		}
+		if firstValid > 0 {
+			pruned = true
+			if firstValid >= len(list) {
+				delete(s.buckets, id)
+			} else {
+				s.buckets[id] = append([]*TimeBucket(nil), list[firstValid:]...)
+			}
+		}
+	}
+	if pruned {
+		s.dirtyGen++
+	}
+	s.mu.Unlock()
 }
 
 func buildPersistedState(

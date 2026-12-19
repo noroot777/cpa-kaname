@@ -256,12 +256,18 @@ const zhTW: Record<MessageKey, string> = {
   "settings.migratePath": "容器內舊狀態檔路徑",
   "settings.migrateJson": "或直接貼上 cpa-key-policy-state.json 內容（填寫此項時優先使用）",
   "settings.migrateSummary": "已匯入 {{imported}} 個權杖（略過 {{skipped}} 個）",
+  "settings.migrateUsageImported": "已匯入 {{count}} 筆本週消費紀錄",
+  "settings.migrateUsageSkipped": "已略過 {{count}} 筆跨週或缺少時間視窗的消費紀錄（目前週已用維持 $0）",
+  "settings.migrateUsageSkippedHint": "若已確認此備份屬於本週，可勾選下方「匯入無時間視窗消費」與「覆寫既有同 ID 權杖」後重新匯入。",
+  "settings.migrateForceUnverified": "匯入缺少時間視窗的舊消費紀錄（僅在已核實屬於本週時勾選）",
+  "settings.migrateOverwrite": "覆寫既有同 ID 權杖（用於補匯本週消費或更新狀態）",
   "settings.migrateDetectedGroup": "自動辨識憑證檔位：{{group}}",
   "settings.migrateHint": "已保留原金鑰雜湊，現有 cpa_… 金鑰可直接繼續驗證；成員下次呼叫後自動同步明文，或可對單一權杖執行輪換。",
   "settings.migrateBtn": "一鍵匯入",
   "settings.migrating": "匯入中…",
   "settings.migrateFailed": "匯入失敗",
   "settings.toastImported": "已匯入 {{count}} 個權杖",
+  "settings.toastImportedSkippedUsage": "已匯入 {{count}} 個權杖，{{skipped}} 筆未驗證/跨週消費未計入本週",
 
   // Personal usage view
   "personal.title": "個人用量查詢",

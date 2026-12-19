@@ -190,6 +190,7 @@ export const dashboardApi = {
     default_group?: string;
     import_aliases?: boolean;
     overwrite_existing?: boolean;
+    force_import_unverified_usage?: boolean;
   }): Promise<LegacyImportResult> {
     if (IS_MOCK) return mockApi.importLegacy();
     return req<LegacyImportResult>("POST", `${PLUGIN_BASE}/import-legacy`, payload);

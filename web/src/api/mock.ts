@@ -393,6 +393,8 @@ export const mockApi = {
       imported_keys: 5,
       skipped_keys: 0,
       imported_aliases: 0,
+      imported_usage: 5,
+      skipped_usage: 0,
       detected_group: "pro",
       notes: [translate("settings.migrateHint")],
     };

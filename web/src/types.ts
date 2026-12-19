@@ -131,6 +131,8 @@ export interface LegacyImportResult {
   imported_keys: number;
   skipped_keys: number;
   imported_aliases: number;
+  imported_usage?: number;
+  skipped_usage?: number;
   detected_group?: string;
   notes?: string[];
 }

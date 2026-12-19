@@ -45,12 +45,12 @@ export default function App() {
 
   useEffect(() => {
     if (view === "personal" || authed || bootstrapped) return;
-    let alive = true;
-    void bootstrapFromPanel().finally(() => {
-      if (alive) setBootstrapped(true);
+    const ac = new AbortController();
+    void bootstrapFromPanel(ac.signal).finally(() => {
+      if (!ac.signal.aborted) setBootstrapped(true);
     });
     return () => {
-      alive = false;
+      ac.abort();
     };
   }, [view, authed, bootstrapped]);
 

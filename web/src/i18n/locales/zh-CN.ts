@@ -254,12 +254,18 @@ const zhCN = {
   "settings.migratePath": "容器内旧状态文件路径",
   "settings.migrateJson": "或直接粘贴 cpa-key-policy-state.json 内容（填写此项时优先使用）",
   "settings.migrateSummary": "已导入 {{imported}} 个令牌（跳过 {{skipped}} 个）",
+  "settings.migrateUsageImported": "已导入 {{count}} 条本周消费记录",
+  "settings.migrateUsageSkipped": "已跳过 {{count}} 条跨周或缺少时间窗口的消费记录（当前周已用保持 $0）",
+  "settings.migrateUsageSkippedHint": "如已确认该备份属于本周，可勾选下方「导入无时间窗口消费」与「覆盖已有同 ID 令牌」后重新导入。",
+  "settings.migrateForceUnverified": "导入缺少时间窗口的旧消费记录（仅在已核实属于本周时勾选）",
+  "settings.migrateOverwrite": "覆盖已有同 ID 令牌（用于补导本周消费或更新状态）",
   "settings.migrateDetectedGroup": "自动识别凭证档位：{{group}}",
   "settings.migrateHint": "已保留原密钥哈希，现有 cpa_… 密钥可直接继续鉴权；成员下次调用后自动同步明文，或可对单个令牌执行轮换。",
   "settings.migrateBtn": "一键导入",
   "settings.migrating": "导入中…",
   "settings.migrateFailed": "导入失败",
   "settings.toastImported": "已导入 {{count}} 个令牌",
+  "settings.toastImportedSkippedUsage": "已导入 {{count}} 个令牌，{{skipped}} 条未验证/跨周消费未计入本周",
 
   // Personal usage view
   "personal.title": "个人用量查询",

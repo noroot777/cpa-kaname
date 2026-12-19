@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { QuotaView, TokenDetailView, UsageReportResponse } from "../types";
 import { dashboardApi } from "../api/client";
+import { getSessionGeneration } from "../store/session";
 import {
   formatCompact,
   formatDateTime,
@@ -33,6 +34,8 @@ const HOUR_OPTIONS: { value: number; key: MessageKey }[] = [
 export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, toast }: Props) {
   const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
+  const drawerInstanceRef = useRef(0);
   const [detail, setDetail] = useState<TokenDetailView | null>(null);
   const [detailErr, setDetailErr] = useState("");
   const [hours, setHours] = useState(2);
@@ -41,6 +44,16 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
   const [rotating, setRotating] = useState(false);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      drawerInstanceRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    drawerInstanceRef.current += 1;
+    setRotating(false);
     const dlg = dialogRef.current;
     if (!dlg) return;
     if (token) {
@@ -48,7 +61,7 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
     } else if (dlg.open) {
       dlg.close();
     }
-  }, [token]);
+  }, [token?.token_id]);
 
   useEffect(() => {
     if (!token) {
@@ -57,15 +70,19 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
       return;
     }
     const ac = new AbortController();
+    const startGen = getSessionGeneration();
+    const instanceId = drawerInstanceRef.current;
     setDetail(null);
     setDetailErr("");
     dashboardApi
       .tokenDetail(token.token_id, ac.signal)
       .then((res) => {
-        if (!ac.signal.aborted) setDetail(res);
+        if (!mountedRef.current || ac.signal.aborted || drawerInstanceRef.current !== instanceId || getSessionGeneration() !== startGen) return;
+        setDetail(res);
       })
       .catch((e) => {
-        if (!ac.signal.aborted) setDetailErr(e instanceof Error ? e.message : t("drawer.detailLoadFailed"));
+        if (!mountedRef.current || ac.signal.aborted || drawerInstanceRef.current !== instanceId || getSessionGeneration() !== startGen) return;
+        setDetailErr(e instanceof Error ? e.message : t("drawer.detailLoadFailed"));
       });
     return () => ac.abort();
   }, [token?.token_id, token?.revision]);
@@ -77,16 +94,20 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
       return;
     }
     const ac = new AbortController();
+    const startGen = getSessionGeneration();
+    const instanceId = drawerInstanceRef.current;
     setUsage(null);
     setUsageErr("");
     const end = Math.floor(Date.now() / 60_000) * 60;
     dashboardApi
       .usage({ token_id: token.token_id, start_ts: end - hours * 3600, end_ts: end }, ac.signal)
       .then((res) => {
-        if (!ac.signal.aborted) setUsage(res);
+        if (!mountedRef.current || ac.signal.aborted || drawerInstanceRef.current !== instanceId || getSessionGeneration() !== startGen) return;
+        setUsage(res);
       })
       .catch((e) => {
-        if (!ac.signal.aborted) setUsageErr(e instanceof Error ? e.message : t("drawer.usageLoadFailed"));
+        if (!mountedRef.current || ac.signal.aborted || drawerInstanceRef.current !== instanceId || getSessionGeneration() !== startGen) return;
+        setUsageErr(e instanceof Error ? e.message : t("drawer.usageLoadFailed"));
       });
     return () => ac.abort();
   }, [token?.token_id, hours]);
@@ -111,21 +132,39 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
   async function rotateKey() {
     if (!q || rotating) return;
     if (!window.confirm(t("drawer.rotateConfirm", { name: q.name }))) return;
+    const instanceId = drawerInstanceRef.current;
+    const targetId = q.token_id;
+    const startGen = getSessionGeneration();
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
+    const isCurrentDrawer = () => isSameSession() && drawerInstanceRef.current === instanceId;
+
     setRotating(true);
     try {
-      const res = await dashboardApi.rotateToken(q.token_id);
-      setDetail((prev) => (prev ? { ...prev, quota: res.token } : prev));
-      onChanged();
-      try {
-        await navigator.clipboard.writeText(res.plain_key);
-        toast(t("drawer.toastRotatedCopied"));
-      } catch {
-        toast(t("drawer.toastRotatedKey", { key: res.plain_key }));
+      const res = await dashboardApi.rotateToken(targetId);
+      if (isCurrentDrawer()) {
+        setDetail((prev) => (prev && prev.quota.token_id === targetId ? { ...prev, quota: res.token } : prev));
+      }
+      if (isSameSession()) {
+        onChanged();
+        if (isCurrentDrawer()) {
+          try {
+            await navigator.clipboard.writeText(res.plain_key);
+            if (isSameSession()) toast(t("drawer.toastRotatedCopied"));
+          } catch {
+            if (isSameSession()) toast(t("drawer.toastRotatedKey", { key: res.plain_key }));
+          }
+        } else {
+          toast(t("drawer.toastRotatedKey", { key: res.plain_key }));
+        }
       }
     } catch (e) {
-      toast(e instanceof Error ? e.message : t("drawer.rotateFailed"));
+      if (isSameSession()) {
+        toast(e instanceof Error ? e.message : t("drawer.rotateFailed"));
+      }
     } finally {
-      setRotating(false);
+      if (isCurrentDrawer()) {
+        setRotating(false);
+      }
     }
   }
 
@@ -134,7 +173,11 @@ export default function TokenDetailDrawer({ token, onClose, onEdit, onChanged, t
       ref={dialogRef}
       className="billing-dialog billing-drawer"
       aria-labelledby="drawer-token-title"
-      onClose={onClose}
+      onClose={() => {
+        drawerInstanceRef.current += 1;
+        setRotating(false);
+        onClose();
+      }}
       onClick={(e) => {
         if (e.target === dialogRef.current) {
           const rect = dialogRef.current.getBoundingClientRect();

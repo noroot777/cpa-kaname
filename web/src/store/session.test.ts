@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  bootstrapFromPanel,
   clearSession,
+  clearSessionCacheIfGeneration,
   clearSessionIfGeneration,
   getSession,
   getSessionGeneration,
   isAuthed,
   setSession,
+  setSessionIfGeneration,
   verifyCredentials,
 } from "./session";
 
@@ -79,5 +82,46 @@ describe("session generation & credential verification", () => {
     );
 
     await expect(verifyCredentials("https://example.test", "slow-key", 25)).rejects.toThrow();
+  });
+
+  it("rejects stale setSessionIfGeneration and clearSessionCacheIfGeneration after session change", () => {
+    const startGen = getSessionGeneration();
+    setSession("https://example.test", "manual-key", true);
+    const activeGen = getSessionGeneration();
+    expect(activeGen).toBeGreaterThan(startGen);
+
+    // Late bootstrap from earlier generation must NOT overwrite manual session or clear its cache.
+    expect(setSessionIfGeneration(startGen, "https://old.test", "stale-key", false)).toBe(false);
+    expect(getSession()?.secretKey).toBe("manual-key");
+
+    clearSessionCacheIfGeneration(startGen);
+    expect(sessionStorage.getItem("cpa-kaname-session")).not.toBeNull();
+  });
+
+  it("aborts in-flight bootstrapFromPanel cleanly without publishing a session", async () => {
+    // Seed a cached session so bootstrapFromPanel attempts fetch.
+    setSession("https://example.test", "cached-key", true);
+    // Clear in-memory session only via re-seeding cache after clear.
+    const saved = sessionStorage.getItem("cpa-kaname-session")!;
+    clearSession();
+    sessionStorage.setItem("cpa-kaname-session", saved);
+
+    const ac = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          }),
+      ),
+    );
+
+    const p = bootstrapFromPanel(ac.signal);
+    ac.abort();
+    expect(await p).toBe(false);
+    expect(isAuthed()).toBe(false);
+    // Aborted bootstrap must NOT wipe the valid cache.
+    expect(sessionStorage.getItem("cpa-kaname-session")).toBe(saved);
   });
 });

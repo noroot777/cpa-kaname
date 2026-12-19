@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { detectCpaBaseUrl, isEmbedded } from "../store/panelAuth";
-import { setSession, verifyCredentials } from "../store/session";
+import { getSessionGeneration, setSessionIfGeneration, verifyCredentials } from "../store/session";
 import { LOCALE_LABELS, SUPPORTED_LOCALES, useI18n } from "../i18n";
 
 export default function LoginView() {
@@ -11,18 +11,39 @@ export default function LoginView() {
   const { locale, setLocale, t } = useI18n();
   const embedded = isEmbedded();
 
+  const submitSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      submitSeqRef.current += 1;
+      abortRef.current?.abort();
+    };
+  }, []);
+
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (loading) return;
+    submitSeqRef.current += 1;
+    const seq = submitSeqRef.current;
+    const startGen = getSessionGeneration();
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+
     setLoading(true);
     setError("");
     try {
-      const verified = await verifyCredentials(baseUrl, secretKey);
-      setSession(verified.baseUrl, verified.secretKey, true);
+      const verified = await verifyCredentials(baseUrl, secretKey, undefined, ac.signal);
+      if (ac.signal.aborted || seq !== submitSeqRef.current) return;
+      setSessionIfGeneration(startGen, verified.baseUrl, verified.secretKey, true);
     } catch (err) {
+      if (ac.signal.aborted || seq !== submitSeqRef.current) return;
       setError(err instanceof Error ? err.message : t("login.verifyFailed"));
     } finally {
-      setLoading(false);
+      if (!ac.signal.aborted && seq === submitSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 

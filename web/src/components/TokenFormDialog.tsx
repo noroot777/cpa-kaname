@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CpaAccountOption, QuotaView } from "../types";
 import { dashboardApi } from "../api/client";
+import { getSessionGeneration } from "../store/session";
 import { decimalUnits, parseCsvList, quotaLimit, usd } from "../lib/format";
 import { useT } from "../i18n";
 
@@ -47,7 +48,12 @@ export default function TokenFormDialog({
 }: Props) {
   const t = useT();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
+  // Monotonic identity for each dialog session (open / close / target switch).
+  // Late saves or conflict reloads from a closed/replaced form MUST NOT close or mutate the active form.
+  const formInstanceRef = useRef(0);
   const discoveryAbortRef = useRef<AbortController | null>(null);
+  const reloadAbortRef = useRef<AbortController | null>(null);
 
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState("");
@@ -58,7 +64,17 @@ export default function TokenFormDialog({
   const [cpaGroups, setCpaGroups] = useState<string[]>([]);
   const [cpaModels, setCpaModels] = useState<string[]>([]);
 
-  const loadDiscovery = useCallback(async () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      formInstanceRef.current += 1;
+      discoveryAbortRef.current?.abort();
+      reloadAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadDiscovery = useCallback(async (instanceId: number, startGen: number) => {
     discoveryAbortRef.current?.abort();
     const ac = new AbortController();
     discoveryAbortRef.current = ac;
@@ -66,7 +82,14 @@ export default function TokenFormDialog({
       dashboardApi.fetchCpaAccounts(ac.signal),
       dashboardApi.fetchCpaModels(ac.signal),
     ]);
-    if (ac.signal.aborted) return;
+    if (
+      !mountedRef.current ||
+      ac.signal.aborted ||
+      formInstanceRef.current !== instanceId ||
+      getSessionGeneration() !== startGen
+    ) {
+      return;
+    }
     setCpaAccounts(accounts);
     setCpaGroups(groups);
     setCpaModels(models);
@@ -75,7 +98,13 @@ export default function TokenFormDialog({
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
+    formInstanceRef.current += 1;
+    const instanceId = formInstanceRef.current;
+    const startGen = getSessionGeneration();
+    reloadAbortRef.current?.abort();
+
     if (open) {
+      setSaving(false);
       setFormError("");
       setConflict(false);
       if (editing) {
@@ -101,12 +130,13 @@ export default function TokenFormDialog({
         setForm(EMPTY_FORM);
       }
       if (!dlg.open) dlg.showModal();
-      void loadDiscovery();
+      void loadDiscovery(instanceId, startGen);
     } else if (dlg.open) {
       dlg.close();
     }
     return () => {
       discoveryAbortRef.current?.abort();
+      reloadAbortRef.current?.abort();
     };
   }, [open, editing, loadDiscovery]);
 
@@ -139,6 +169,14 @@ export default function TokenFormDialog({
   async function handleSave(e: React.FormEvent) {
     e.preventDefault();
     if (saving) return;
+    const instanceId = formInstanceRef.current;
+    const startGen = getSessionGeneration();
+    const isCurrentForm = () =>
+      mountedRef.current &&
+      formInstanceRef.current === instanceId &&
+      getSessionGeneration() === startGen;
+    const isSameSession = () => mountedRef.current && getSessionGeneration() === startGen;
+
     setSaving(true);
     setFormError("");
     setConflict(false);
@@ -153,6 +191,7 @@ export default function TokenFormDialog({
       const allowedAccounts = parseCsvList(form.allowedAccounts);
 
       if (editing) {
+        // Omit allow_models_endpoint on edit so pre-existing per-token permission is preserved.
         await dashboardApi.updateToken({
           id: editing.token_id,
           expected_revision: editing.revision,
@@ -163,11 +202,14 @@ export default function TokenFormDialog({
           allowed_models: allowedModels,
           blocked_models: blockedModels,
           allowed_accounts: allowedAccounts,
-          allow_models_endpoint: true,
         });
-        dialogRef.current?.close();
-        await onReloadTokens();
-        toast(t("tokens.toastSaved"));
+        if (isCurrentForm()) {
+          dialogRef.current?.close();
+        }
+        if (isSameSession()) {
+          void onReloadTokens();
+          toast(t("tokens.toastSaved"));
+        }
       } else {
         const res = await dashboardApi.createToken({
           name: form.name.trim(),
@@ -179,39 +221,74 @@ export default function TokenFormDialog({
           allowed_accounts: allowedAccounts,
           allow_models_endpoint: true,
         });
-        dialogRef.current?.close();
-        await onReloadTokens();
-        onCreated({ name: res.token.name, key: res.plain_key });
-        try {
-          await navigator.clipboard.writeText(res.plain_key);
-          toast(t("tokens.toastCreatedCopied"));
-        } catch {
-          toast(t("tokens.toastCreated"));
+        if (isCurrentForm()) {
+          dialogRef.current?.close();
+        }
+        if (isSameSession()) {
+          void onReloadTokens();
+          onCreated({ name: res.token.name, key: res.plain_key });
+          if (isCurrentForm()) {
+            try {
+              await navigator.clipboard.writeText(res.plain_key);
+              if (isSameSession()) toast(t("tokens.toastCreatedCopied"));
+            } catch {
+              if (isSameSession()) toast(t("tokens.toastCreated"));
+            }
+          } else {
+            toast(t("tokens.toastCreated"));
+          }
         }
       }
     } catch (err) {
+      if (!isCurrentForm()) return;
       const e2 = err as Error & { status?: number };
       if (e2.status === 409) setConflict(true);
       setFormError(e2.message || t("common.saveFailed"));
     } finally {
-      setSaving(false);
+      if (isCurrentForm()) {
+        setSaving(false);
+      }
     }
   }
 
   async function reloadEditing() {
     const id = editing?.token_id;
-    await onReloadTokens();
-    const snap = await dashboardApi.listTokens();
-    const latest = snap.data.find((tok) => tok.token_id === id);
-    if (!latest) {
-      setFormError(t("tokens.deletedDuringEdit"));
-      return;
+    const instanceId = formInstanceRef.current;
+    const startGen = getSessionGeneration();
+    const isCurrentForm = () =>
+      mountedRef.current &&
+      formInstanceRef.current === instanceId &&
+      getSessionGeneration() === startGen;
+
+    reloadAbortRef.current?.abort();
+    const ac = new AbortController();
+    reloadAbortRef.current = ac;
+
+    try {
+      await onReloadTokens();
+      if (ac.signal.aborted || !isCurrentForm()) return;
+      const snap = await dashboardApi.listTokens(ac.signal);
+      if (ac.signal.aborted || !isCurrentForm()) return;
+      const latest = snap.data.find((tok) => tok.token_id === id);
+      if (!latest) {
+        setFormError(t("tokens.deletedDuringEdit"));
+        return;
+      }
+      onReplaceEditing(latest);
+    } catch (err) {
+      if (ac.signal.aborted || !isCurrentForm()) return;
+      setFormError(err instanceof Error ? err.message : t("common.loadFailed"));
     }
-    onReplaceEditing(latest);
+  }
+
+  function handleDialogClose() {
+    formInstanceRef.current += 1;
+    setSaving(false);
+    onClose();
   }
 
   return (
-    <dialog ref={dialogRef} className="billing-dialog" aria-labelledby="token-form-title" onClose={onClose}>
+    <dialog ref={dialogRef} className="billing-dialog" aria-labelledby="token-form-title" onClose={handleDialogClose}>
       <h2 id="token-form-title">{editing ? t("tokens.modalEditTitle") : t("tokens.modalCreateTitle")}</h2>
       <form onSubmit={handleSave}>
         <div className="billing-grid-2">

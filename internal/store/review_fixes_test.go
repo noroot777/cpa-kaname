@@ -243,3 +243,83 @@ func TestDeleteTokenCleansWeeklyAndBuckets(t *testing.T) {
 		t.Fatalf("expected weekly and buckets cleaned on delete, got hasWeekly=%v hasBuckets=%v", hasWeekly, hasBuckets)
 	}
 }
+
+func TestSamePathReconfigurePreservesUnflushedUsage(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, _ := newTestStore(t, now)
+
+	tok, _, err := st.CreateToken(CreateTokenInput{ID: "alice", Name: "Alice"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	// Record $10.00 spend (1M output @ $10/1M) without flushing to disk yet.
+	if ok := st.RecordUsage(tok.TokenID, "", "gpt-5.4", false, UsageDetail{OutputTokens: 1_000_000}); !ok {
+		t.Fatalf("RecordUsage failed")
+	}
+
+	// Same-path reconfigure must flush & preserve live usage instead of loading stale disk copy.
+	if err := st.Configure(PluginConfig{Enabled: true, StateFile: st.statePath}); err != nil {
+		t.Fatalf("same-path reconfigure failed: %v", err)
+	}
+	detail, err := st.TokenDetail(tok.TokenID)
+	if err != nil {
+		t.Fatalf("TokenDetail after reconfigure: %v", err)
+	}
+	if detail.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("same-path reconfigure wiped unflushed usage: got %d, want 10000000", detail.Quota.UsedMicroUSD)
+	}
+
+	// Fresh reload from disk must also contain the flushed spend.
+	reloaded := NewStore()
+	reloaded.SetClock(func() time.Time { return now })
+	if err := reloaded.Configure(PluginConfig{Enabled: true, StateFile: st.statePath}); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	rDetail, _ := reloaded.TokenDetail(tok.TokenID)
+	if rDetail.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("disk state missing usage after same-path reconfigure: got %d, want 10000000", rDetail.Quota.UsedMicroUSD)
+	}
+}
+
+func TestEmptyImportPreservesUsageAndReverseAliasSemanticsAndPruning(t *testing.T) {
+	now := time.Date(2026, 12, 16, 14, 0, 0, 0, time.UTC)
+	st, clock := newTestStore(t, now)
+
+	tok, _, err := st.CreateToken(CreateTokenInput{ID: "alice", Name: "Alice"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	st.RecordUsage(tok.TokenID, "", "gpt-5.4", false, UsageDetail{OutputTokens: 1_000_000})
+
+	// Empty import must never touch existing weekly ledgers.
+	if _, err := st.ImportLegacyPolicyState(LegacyImportOptions{RawJSON: `{"keys":[]}`}); err != nil {
+		t.Fatalf("empty import: %v", err)
+	}
+	detail, _ := st.TokenDetail(tok.TokenID)
+	if detail.Quota.UsedMicroUSD != 10_000_000 {
+		t.Fatalf("empty import overwrote usage: got %d, want 10000000", detail.Quota.UsedMicroUSD)
+	}
+
+	// Reverse alias (claude-prefixed price alias backed by upstream gpt-5.4) must use GPT subset cache semantics.
+	prices := []ModelPrice{
+		{Model: "claude-alias", BillingMode: "tokens", InputPerMillion: 2.0, OutputPerMillion: 10.0, CacheReadPerMillion: 0.25},
+	}
+	cost, regIn, _, cacheR, _ := ComputeUsageCostWithSemantics(prices, "claude-alias", "gpt-5.4", UsageDetail{
+		InputTokens:  1_000_000,
+		CachedTokens: 800_000,
+	})
+	// Subset semantics: 200k * $2 + 800k * $0.25 = 400_000 + 200_000 = 600_000
+	if cost != 600_000 || regIn != 200_000 || cacheR != 800_000 {
+		t.Fatalf("reverse alias cache semantics wrong: got (%d, %d, %d), want (600000, 200000, 800000)", cost, regIn, cacheR)
+	}
+
+	// Inactive token buckets older than 7 days are pruned globally.
+	*clock = now.Add(8 * 24 * time.Hour)
+	st.pruneExpiredBuckets()
+	st.mu.RLock()
+	remainingBuckets := len(st.buckets[tok.TokenID])
+	st.mu.RUnlock()
+	if remainingBuckets != 0 {
+		t.Fatalf("expected inactive token buckets pruned after 8 days, got %d", remainingBuckets)
+	}
+}

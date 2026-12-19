@@ -256,12 +256,18 @@ const en: Record<MessageKey, string> = {
   "settings.migratePath": "Legacy state file path (inside container)",
   "settings.migrateJson": "Or paste cpa-key-policy-state.json directly (takes priority)",
   "settings.migrateSummary": "Imported {{imported}} tokens ({{skipped}} skipped)",
+  "settings.migrateUsageImported": "Imported {{count}} current-week usage record(s)",
+  "settings.migrateUsageSkipped": "Skipped {{count}} legacy usage record(s) from a prior week or missing window timestamps (current weekly spend remains $0)",
+  "settings.migrateUsageSkippedHint": "If you verified this backup belongs to the current week, enable both \"Include unverified usage\" and \"Overwrite existing tokens\" below and re-import.",
+  "settings.migrateForceUnverified": "Include legacy usage missing window timestamps (only if verified for current week)",
+  "settings.migrateOverwrite": "Overwrite existing tokens with matching ID (to backfill current-week usage or update state)",
   "settings.migrateDetectedGroup": "Detected credential tier: {{group}}",
   "settings.migrateHint": "Key hashes preserved; existing cpa_… keys work immediately. Plaintext auto-fills on next request or via rotation.",
   "settings.migrateBtn": "Import Now",
   "settings.migrating": "Importing…",
   "settings.migrateFailed": "Import failed",
   "settings.toastImported": "Imported {{count}} tokens",
+  "settings.toastImportedSkippedUsage": "Imported {{count}} tokens; {{skipped}} prior/unverified usage record(s) skipped",
 
   // Personal usage view
   "personal.title": "Personal Usage",

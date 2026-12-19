@@ -256,12 +256,18 @@ const ru: Record<MessageKey, string> = {
   "settings.migratePath": "Путь к файлу состояния (в контейнере)",
   "settings.migrateJson": "Или вставьте содержимое cpa-key-policy-state.json (имеет приоритет)",
   "settings.migrateSummary": "Импортировано ключей: {{imported}} (пропущено: {{skipped}})",
+  "settings.migrateUsageImported": "Импортировано записей расхода за текущую неделю: {{count}}",
+  "settings.migrateUsageSkipped": "Пропущено записей расхода за прошлую неделю или без метки времени: {{count}} (текущий расход остаётся $0)",
+  "settings.migrateUsageSkippedHint": "Если вы убедились, что резервная копия относится к текущей неделе, отметьте обе опции ниже и повторите импорт.",
+  "settings.migrateForceUnverified": "Включить расход без метки времени окна (только если подтверждено для текущей недели)",
+  "settings.migrateOverwrite": "Перезаписать существующие ключи с тем же ID (для доимпорта расхода или обновления статуса)",
   "settings.migrateDetectedGroup": "Определена группа: {{group}}",
   "settings.migrateHint": "Хэши сохранены; ключи cpa_… работают сразу. Открытый текст восстановится при следующем запросе или после ротации.",
   "settings.migrateBtn": "Импортировать",
   "settings.migrating": "Импорт…",
   "settings.migrateFailed": "Ошибка импорта",
   "settings.toastImported": "Импортировано ключей: {{count}}",
+  "settings.toastImportedSkippedUsage": "Импортировано ключей: {{count}}; пропущено записей расхода: {{skipped}}",
 
   // Personal usage view
   "personal.title": "Личный расход",

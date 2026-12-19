@@ -59,16 +59,18 @@ export default function PersonalUsageView() {
     [cancelInFlight, t],
   );
 
-  useEffect(() => {
-    if (!activeKey) return;
-    void fetchPersonal(activeKey, hours);
-  }, [activeKey, hours, fetchPersonal]);
-
   function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     const k = enteredKey.trim();
     if (!k) return;
     void fetchPersonal(k, hours);
+  }
+
+  function onHoursChange(nextHours: number) {
+    setHours(nextHours);
+    if (activeKey) {
+      void fetchPersonal(activeKey, nextHours);
+    }
   }
 
   function leave() {
@@ -193,7 +195,7 @@ export default function PersonalUsageView() {
             className="billing-input"
             aria-label={t("drawer.usageRangeAria")}
             value={hours}
-            onChange={(e) => setHours(Number(e.target.value))}
+            onChange={(e) => onHoursChange(Number(e.target.value))}
           >
             {HOUR_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>{t(o.key)}</option>

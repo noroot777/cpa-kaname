@@ -301,7 +301,12 @@ func (s *Store) UpdateToken(in UpdateTokenInput) (QuotaView, error) {
 			now.UTC(),
 		)
 		apply := func() {
+			// Preserve any PlainKey/KeyPreview backfilled concurrently by Authenticate during disk write.
 			finalRec := next
+			if live := s.tokens[id]; live != nil && live.KeyHash == finalRec.KeyHash && live.PlainKey != "" && finalRec.PlainKey == "" {
+				finalRec.PlainKey = live.PlainKey
+				finalRec.KeyPreview = live.KeyPreview
+			}
 			s.tokens[id] = &finalRec
 			if finalRec.KeyHash != "" {
 				s.tokensByHash[finalRec.KeyHash] = &finalRec

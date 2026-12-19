@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BillingSettings, LegacyImportResult, ModelPrice, QuotaView } from "../types";
 import { dashboardApi } from "../api/client";
+import { getSessionGeneration } from "../store/session";
 import { decimalUnits, multiple, quotaLimit, usd } from "../lib/format";
 import { useT } from "../i18n";
 
@@ -35,14 +36,20 @@ export default function SettingsView({ toast }: Props) {
   // Legacy migration state
   const [legacyPath, setLegacyPath] = useState("/data/state/cpa-key-policy-state.json");
   const [legacyJson, setLegacyJson] = useState("");
+  const [forceUnverifiedUsage, setForceUnverifiedUsage] = useState(false);
+  const [overwriteExisting, setOverwriteExisting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importRes, setImportRes] = useState<LegacyImportResult | null>(null);
-  const loadSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  // Single monotonic generation shared across load, saveQuotaAndSchedule, savePrices, and runImport
+  // so a slow Reload can never overwrite a newer Save/Import, and a stale Save can never clobber a newer Reload.
+  const stateSeqRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
 
   const load = useCallback(async () => {
-    loadSeqRef.current += 1;
-    const seq = loadSeqRef.current;
+    stateSeqRef.current += 1;
+    const seq = stateSeqRef.current;
+    const startGen = getSessionGeneration();
     loadAbortRef.current?.abort();
     const ac = new AbortController();
     loadAbortRef.current = ac;
@@ -53,7 +60,7 @@ export default function SettingsView({ toast }: Props) {
         dashboardApi.settings(ac.signal),
         dashboardApi.listTokens(ac.signal),
       ]);
-      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || ac.signal.aborted || seq !== stateSeqRef.current || getSessionGeneration() !== startGen) return;
       setSettings(cfg);
       setBaseStr(String(cfg.base_micro_usd / 1_000_000));
       setDefaultGroup(cfg.default_credential_group || "");
@@ -62,19 +69,21 @@ export default function SettingsView({ toast }: Props) {
       setTokens(snap.data);
       setError("");
     } catch (e) {
-      if (ac.signal.aborted || seq !== loadSeqRef.current) return;
+      if (!mountedRef.current || ac.signal.aborted || seq !== stateSeqRef.current || getSessionGeneration() !== startGen) return;
       setError(e instanceof Error ? e.message : t("settings.loadFailed"));
     } finally {
-      if (!ac.signal.aborted && seq === loadSeqRef.current) {
+      if (mountedRef.current && !ac.signal.aborted && seq === stateSeqRef.current && getSessionGeneration() === startGen) {
         setLoading(false);
       }
     }
   }, [t]);
 
   useEffect(() => {
+    mountedRef.current = true;
     void load();
     return () => {
-      loadSeqRef.current += 1;
+      mountedRef.current = false;
+      stateSeqRef.current += 1;
       loadAbortRef.current?.abort();
     };
   }, [load]);
@@ -91,6 +100,18 @@ export default function SettingsView({ toast }: Props) {
   async function saveQuotaAndSchedule(e: React.FormEvent) {
     e.preventDefault();
     if (!settings || saving || !baseMicroUsd) return;
+    stateSeqRef.current += 1;
+    const seq = stateSeqRef.current;
+    const startGen = getSessionGeneration();
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ac.signal.aborted &&
+      seq === stateSeqRef.current &&
+      getSessionGeneration() === startGen;
+
     setSaving(true);
     setError("");
     try {
@@ -103,20 +124,37 @@ export default function SettingsView({ toast }: Props) {
         },
         settings.revision,
       );
+      if (!isCurrent()) return;
       setSettings(saved);
-      const snap = await dashboardApi.listTokens();
+      setBaseStr(String(saved.base_micro_usd / 1_000_000));
+      setDefaultGroup(saved.default_credential_group || "");
+      setGlobalWRR(saved.global_weighted_round_robin);
+      const snap = await dashboardApi.listTokens(ac.signal);
+      if (!isCurrent()) return;
       setTokens(snap.data);
       toast(t("settings.toastQuotaSaved"));
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("common.saveFailed"));
     } finally {
-      setSaving(false);
+      if (isCurrent()) {
+        setSaving(false);
+      }
     }
   }
 
   async function savePrices(e: React.FormEvent) {
     e.preventDefault();
     if (!settings || saving) return;
+    stateSeqRef.current += 1;
+    const seq = stateSeqRef.current;
+    const startGen = getSessionGeneration();
+    loadAbortRef.current?.abort();
+    const isCurrent = () =>
+      mountedRef.current &&
+      seq === stateSeqRef.current &&
+      getSessionGeneration() === startGen;
+
     setSaving(true);
     setError("");
     try {
@@ -127,19 +165,35 @@ export default function SettingsView({ toast }: Props) {
         },
         settings.revision,
       );
+      if (!isCurrent()) return;
       setSettings(saved);
       setModels(JSON.parse(JSON.stringify(saved.models || [])) as ModelPrice[]);
       toast(t("settings.toastPricesSaved"));
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("settings.savePricesFailed"));
     } finally {
-      setSaving(false);
+      if (isCurrent()) {
+        setSaving(false);
+      }
     }
   }
 
   async function runImport(e: React.FormEvent) {
     e.preventDefault();
     if (importing) return;
+    stateSeqRef.current += 1;
+    const seq = stateSeqRef.current;
+    const startGen = getSessionGeneration();
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
+    const isCurrent = () =>
+      mountedRef.current &&
+      !ac.signal.aborted &&
+      seq === stateSeqRef.current &&
+      getSessionGeneration() === startGen;
+
     setImporting(true);
     setError("");
     setImportRes(null);
@@ -147,15 +201,26 @@ export default function SettingsView({ toast }: Props) {
       const res = await dashboardApi.importLegacy({
         state_file_path: legacyJson.trim() ? undefined : legacyPath.trim(),
         raw_json: legacyJson.trim() || undefined,
+        overwrite_existing: overwriteExisting,
+        force_import_unverified_usage: forceUnverifiedUsage,
       });
+      if (!isCurrent()) return;
       setImportRes(res);
-      const snap = await dashboardApi.listTokens();
+      const snap = await dashboardApi.listTokens(ac.signal);
+      if (!isCurrent()) return;
       setTokens(snap.data);
-      toast(t("settings.toastImported", { count: res.imported_keys }));
+      if ((res.skipped_usage ?? 0) > 0) {
+        toast(t("settings.toastImportedSkippedUsage", { count: res.imported_keys, skipped: res.skipped_usage ?? 0 }));
+      } else {
+        toast(t("settings.toastImported", { count: res.imported_keys }));
+      }
     } catch (err) {
+      if (!isCurrent()) return;
       setError(err instanceof Error ? err.message : t("settings.migrateFailed"));
     } finally {
-      setImporting(false);
+      if (isCurrent()) {
+        setImporting(false);
+      }
     }
   }
 
@@ -425,16 +490,45 @@ export default function SettingsView({ toast }: Props) {
                 onChange={(e) => setLegacyJson(e.target.value)}
               />
             </label>
+            <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+              <label className="billing-member-check">
+                <input
+                  type="checkbox"
+                  checked={forceUnverifiedUsage}
+                  onChange={(e) => setForceUnverifiedUsage(e.target.checked)}
+                />
+                {t("settings.migrateForceUnverified")}
+              </label>
+              <label className="billing-member-check">
+                <input
+                  type="checkbox"
+                  checked={overwriteExisting}
+                  onChange={(e) => setOverwriteExisting(e.target.checked)}
+                />
+                {t("settings.migrateOverwrite")}
+              </label>
+            </div>
             {importRes && (
-              <div className="billing-callout">
-                {t("settings.migrateSummary", {
-                  imported: importRes.imported_keys,
-                  skipped: importRes.skipped_keys,
-                })}
-                {importRes.detected_group
-                  ? ` · ${t("settings.migrateDetectedGroup", { group: importRes.detected_group })}`
-                  : ""}
-                {importRes.imported_keys > 0 ? ` · ${t("settings.migrateHint")}` : ""}
+              <div style={{ display: "grid", gap: 8, marginTop: 12 }}>
+                <div className="billing-callout">
+                  {t("settings.migrateSummary", {
+                    imported: importRes.imported_keys,
+                    skipped: importRes.skipped_keys,
+                  })}
+                  {(importRes.imported_usage ?? 0) > 0
+                    ? ` · ${t("settings.migrateUsageImported", { count: importRes.imported_usage ?? 0 })}`
+                    : ""}
+                  {importRes.detected_group
+                    ? ` · ${t("settings.migrateDetectedGroup", { group: importRes.detected_group })}`
+                    : ""}
+                  {importRes.imported_keys > 0 ? ` · ${t("settings.migrateHint")}` : ""}
+                </div>
+                {(importRes.skipped_usage ?? 0) > 0 && (
+                  <div className="billing-error" role="status" style={{ display: "grid", gap: 4 }}>
+                    <strong>{t("settings.migrateUsageSkipped", { count: importRes.skipped_usage ?? 0 })}</strong>
+                    <span>{t("settings.migrateUsageSkippedHint")}</span>
+                  </div>
+                )}
               </div>
             )}
             <div className="billing-actions">
