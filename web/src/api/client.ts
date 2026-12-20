@@ -8,7 +8,6 @@ import type {
   TokensSnapshot,
   UsageReportResponse,
 } from "../types";
-import { detectCpaBaseUrl } from "../store/panelAuth";
 import { clearSessionIfGeneration, getSession, getSessionGeneration } from "../store/session";
 import { translate } from "../i18n";
 import { mockApi } from "./mock";
@@ -257,36 +256,22 @@ export const dashboardApi = {
     return [...models].sort();
   },
 
-  /** Unauthenticated personal usage query authenticated solely by the user's downstream key. */
+  /** Management-authenticated personal usage query for a single token by its secret key. */
   async personalUsage(apiKey: string, hours: number, signal?: AbortSignal): Promise<PersonalUsageResponse> {
     if (IS_MOCK) return mockApi.personalUsage(apiKey, hours);
-    const base = getSession()?.baseUrl || detectCpaBaseUrl();
-    const { signal: reqSignal, timedOut, cleanup } = createRequestSignal(signal);
     try {
-      const res = await fetch(
-        `${base}/v0/resource/plugins/cpa-kaname/index.html?api=personal-usage&hours=${hours}`,
-        {
-          headers: { Authorization: `Bearer ${apiKey.trim()}` },
-          cache: "no-store",
-          signal: reqSignal,
-        },
+      return await req<PersonalUsageResponse>(
+        "POST",
+        `${PLUGIN_BASE}/personal-usage`,
+        { token_key: apiKey.trim(), hours },
+        signal,
       );
-      const parsed = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-      if (!res.ok) {
-        const errObj = parsed.error as { code?: string; message?: string } | undefined;
-        if (res.status === 401 || errObj?.code === "invalid_key" || errObj?.code === "unauthorized") {
-          throw new Error(translate("error.invalidTokenKey"));
-        }
-        throw new Error(errObj?.message || translate("error.queryFailed", { status: res.status }));
-      }
-      return parsed as unknown as PersonalUsageResponse;
     } catch (err) {
-      if (timedOut()) {
-        throw new Error(translate("error.requestTimeout"));
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 400 || status === 404) {
+        throw new Error(translate("error.invalidTokenKey"));
       }
       throw err;
-    } finally {
-      cleanup();
     }
   },
 };

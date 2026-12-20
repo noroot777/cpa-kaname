@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"cpa-kaname/internal/store"
@@ -96,12 +97,26 @@ func TestManagementCRUDAndPersonalUsageEndpoint(t *testing.T) {
 		t.Fatalf("expected 409 on stale revision, got %d", conflictResp.StatusCode)
 	}
 
-	// Personal self-service usage endpoint over unauthenticated resource route
-	personalResp := callMgmt(t, app, ManagementRequest{
+	// Resource route must remain strictly static even when ?api=personal-usage is passed.
+	staticResp := callMgmt(t, app, ManagementRequest{
 		Method:  http.MethodGet,
 		Path:    "/v0/resource/plugins/" + PluginID + "/index.html",
 		Query:   url.Values{"api": []string{"personal-usage"}, "hours": []string{"2"}},
 		Headers: http.Header{"Authorization": []string{"Bearer " + created.PlainKey}},
+	})
+	if staticResp.StatusCode != http.StatusOK || !strings.Contains(staticResp.Headers.Get("Content-Type"), "text/html") {
+		t.Fatalf("expected static HTML on resource route, got status=%d ct=%q", staticResp.StatusCode, staticResp.Headers.Get("Content-Type"))
+	}
+
+	// Personal usage query is served strictly under /v0/management/plugins/<id>/personal-usage.
+	personalReqBody, _ := json.Marshal(map[string]any{
+		"token_key": created.PlainKey,
+		"hours":     2,
+	})
+	personalResp := callMgmt(t, app, ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/" + PluginID + "/personal-usage",
+		Body:   personalReqBody,
 	})
 	if personalResp.StatusCode != http.StatusOK {
 		t.Fatalf("personal usage status=%d body=%s", personalResp.StatusCode, string(personalResp.Body))
@@ -120,6 +135,17 @@ func TestManagementCRUDAndPersonalUsageEndpoint(t *testing.T) {
 	}
 	if personal.Detail.Quota.Name != "Alice" || personal.Detail.Quota.PlainKey != "" || personal.Detail.Quota.UsedMicroUSD <= 0 {
 		t.Fatalf("unexpected personal payload: %+v", personal)
+	}
+
+	// Invalid token_key returns 404 (not 401) so management session is not cleared.
+	badPersonalBody, _ := json.Marshal(map[string]any{"token_key": "cpa_nonexistent_secret", "hours": 2})
+	badPersonalResp := callMgmt(t, app, ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/" + PluginID + "/personal-usage",
+		Body:   badPersonalBody,
+	})
+	if badPersonalResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown token_key, got %d", badPersonalResp.StatusCode)
 	}
 }
 

@@ -367,6 +367,7 @@ func (a *App) managementRegistration() ManagementRegistrationResponse {
 			{Method: http.MethodPost, Path: base + "/tokens/rotate", Description: "Rotate a managed token secret key."},
 			{Method: http.MethodPost, Path: base + "/tokens/reset-rpm", Description: "Reset a token's in-memory RPM counter."},
 			{Method: http.MethodGet, Path: base + "/tokens/detail", Description: "Detailed weekly quota and per-model costs for one token."},
+			{Method: http.MethodPost, Path: base + "/personal-usage", Description: "Look up weekly quota and usage activity for one token by its secret key."},
 			{Method: http.MethodGet, Path: base + "/usage", Description: "Time-series token usage report across tokens or for one token."},
 			{Method: http.MethodGet, Path: base + "/settings", Description: "Read global weekly quota base, scheduling, and model price table."},
 			{Method: http.MethodPut, Path: base + "/settings", Description: "Save global weekly quota base, scheduling, and model price table."},
@@ -385,14 +386,10 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 	}
 	path := strings.TrimRight(req.Path, "/")
 
-	// Unauthenticated resource route: serves embedded SPA index.html, OR handles
-	// personal self-service usage queries authenticated by the user's own cpa_... key.
+	// Unauthenticated resource route: strictly serves static embedded assets only.
 	resourcePrefix := "/v0/resource/plugins/" + PluginID
 	if req.Method == http.MethodGet && strings.HasPrefix(path, resourcePrefix) {
 		rel := strings.TrimPrefix(path, resourcePrefix)
-		if req.Query != nil && req.Query.Get("api") == "personal-usage" {
-			return OKEnvelope(a.handlePersonalUsage(req.Headers, req.Query))
-		}
 		status, headers, body := web.Serve(rel)
 		return OKEnvelope(ManagementResponse{StatusCode: status, Headers: headers, Body: body})
 	}
@@ -423,6 +420,8 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 		return OKEnvelope(a.resetRPM(idFromReq(req.Query, req.Body)))
 	case req.Method == http.MethodGet && path == base+"/tokens/detail":
 		return OKEnvelope(a.tokenDetail(idFromReq(req.Query, req.Body)))
+	case req.Method == http.MethodPost && path == base+"/personal-usage":
+		return OKEnvelope(a.handlePersonalUsage(req.Body, req.Query))
 	case req.Method == http.MethodGet && path == base+"/usage":
 		return OKEnvelope(a.queryUsage(req.Query))
 	case req.Method == http.MethodGet && path == base+"/settings":
@@ -436,34 +435,53 @@ func (a *App) handleManagement(raw []byte) ([]byte, error) {
 	}
 }
 
-func (a *App) handlePersonalUsage(headers http.Header, query url.Values) ManagementResponse {
-	secret := store.ExtractAPIKey(headers, nil)
+func (a *App) handlePersonalUsage(body []byte, query url.Values) ManagementResponse {
+	var payload struct {
+		TokenKey string `json:"token_key"`
+		Hours    int64  `json:"hours"`
+		StartTS  int64  `json:"start_ts"`
+		EndTS    int64  `json:"end_ts"`
+	}
+	if len(body) > 0 {
+		if err := json.Unmarshal(body, &payload); err != nil {
+			return jsonErr(http.StatusBadRequest, "invalid_json", err.Error())
+		}
+	}
+	secret := strings.TrimSpace(payload.TokenKey)
 	if secret == "" {
-		return jsonErr(http.StatusUnauthorized, "unauthorized", "missing valid token key in Authorization header")
+		return jsonErr(http.StatusBadRequest, "invalid_key", "missing token_key")
 	}
 	detail, tokID, err := a.store.PersonalDetailBySecret(secret)
 	if err != nil {
-		return jsonErr(http.StatusUnauthorized, "invalid_key", "invalid or unknown token key")
+		return jsonErr(http.StatusNotFound, "invalid_key", "invalid or unknown token key")
 	}
 	hours := int64(2)
-	if query != nil {
+	if payload.Hours >= 1 && payload.Hours <= 168 {
+		hours = payload.Hours
+	} else if query != nil {
 		if h, parseErr := strconv.ParseInt(strings.TrimSpace(query.Get("hours")), 10, 64); parseErr == nil && h >= 1 && h <= 168 {
 			hours = h
 		}
 	}
-	endTS := int64(0)
-	startTS := int64(0)
+	endTS := payload.EndTS
+	startTS := payload.StartTS
 	if query != nil {
-		if v, e := strconv.ParseInt(query.Get("end_ts"), 10, 64); e == nil && v > 0 {
-			endTS = v
+		if endTS <= 0 {
+			if v, e := strconv.ParseInt(query.Get("end_ts"), 10, 64); e == nil && v > 0 {
+				endTS = v
+			}
 		}
-		if v, e := strconv.ParseInt(query.Get("start_ts"), 10, 64); e == nil && v > 0 {
-			startTS = v
+		if startTS <= 0 {
+			if v, e := strconv.ParseInt(query.Get("start_ts"), 10, 64); e == nil && v > 0 {
+				startTS = v
+			}
 		}
 	}
-	if startTS == 0 {
+	if startTS <= 0 {
 		nowRes := a.store.QueryUsage(tokID, 0, 0)
-		endTS = nowRes.EndTS
+		if endTS <= 0 {
+			endTS = nowRes.EndTS
+		}
 		startTS = endTS - hours*3600
 	}
 	activity := a.store.QueryUsage(tokID, startTS, endTS)

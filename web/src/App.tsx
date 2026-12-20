@@ -44,7 +44,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (view === "personal" || authed || bootstrapped) return;
+    if (authed || bootstrapped) return;
     const ac = new AbortController();
     void bootstrapFromPanel(ac.signal).finally(() => {
       if (!ac.signal.aborted) setBootstrapped(true);
@@ -52,7 +52,7 @@ export default function App() {
     return () => {
       ac.abort();
     };
-  }, [view, authed, bootstrapped]);
+  }, [authed, bootstrapped]);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -79,6 +79,17 @@ export default function App() {
     applyTheme(next);
   };
 
+  if (!authed) {
+    if (!bootstrapped) {
+      return (
+        <div style={{ minHeight:"100vh", display:"grid", placeItems:"center" }}>
+          <p className="billing-note">{t("app.connecting")}</p>
+        </div>
+      );
+    }
+    return <LoginView />;
+  }
+
   // Standalone personal usage view reachable directly via URL:
   // .../v0/resource/plugins/cpa-kaname/index.html#/my-usage
   // or .../v0/resource/plugins/cpa-kaname/index.html?view=my-usage
@@ -90,17 +101,6 @@ export default function App() {
         </main>
       </div>
     );
-  }
-
-  if (!authed) {
-    if (!bootstrapped) {
-      return (
-        <div style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
-          <p className="billing-note">{t("app.connecting")}</p>
-        </div>
-      );
-    }
-    return <LoginView />;
   }
 
   return (

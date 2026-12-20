@@ -54,6 +54,10 @@ jobs:
             goarch: amd64
             ext: dll
             runner: windows-latest
+          - goos: windows
+            goarch: arm64
+            ext: dll
+            runner: ubuntu-22.04
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -64,6 +68,14 @@ jobs:
         with:
           name: embedded-ui
           path: internal/plugin/web/dist
+      - name: Install llvm-mingw for windows/arm64 cross-compile
+        if: matrix.goos == 'windows' && matrix.goarch == 'arm64'
+        shell: bash
+        run: |
+          mkdir -p /tmp/llvm-mingw
+          curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261215/llvm-mingw-20261215-ucrt-ubuntu-22.04-x86_64.tar.xz \
+            | tar -xJ --strip-components=1 -C /tmp/llvm-mingw
+          echo "/tmp/llvm-mingw/bin" >> "$GITHUB_PATH"
       - name: Build and zip plugin (CLIProxyAPI Plugins Store layout)
         shell: bash
         run: |
@@ -71,13 +83,21 @@ jobs:
           OUT_DIR="release_out"
           mkdir -p "$OUT_DIR"
           LIB_NAME="cpa-kaname.${{ matrix.ext }}"
-          CGO_ENABLED=1 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
-            go build -buildvcs=false \
-            -ldflags "-s -w -X cpa-kaname/internal/plugin.Version=${VERSION}" \
-            -tags cshared -buildmode=c-shared \
-            -o "${OUT_DIR}/${LIB_NAME}" ./cmd/cpa-kaname
+          if [ "${{ matrix.goos }}" = "windows" ] && [ "${{ matrix.goarch }}" = "arm64" ]; then
+            CC="aarch64-w64-mingw32-clang" CGO_ENABLED=1 GOOS="windows" GOARCH="arm64" \
+              go build -buildvcs=false \
+              -ldflags "-s -w -X cpa-kaname/internal/plugin.Version=${VERSION}" \
+              -tags cshared -buildmode=c-shared \
+              -o "${OUT_DIR}/${LIB_NAME}" ./cmd/cpa-kaname
+          else
+            CGO_ENABLED=1 GOOS="${{ matrix.goos }}" GOARCH="${{ matrix.goarch }}" \
+              go build -buildvcs=false \
+              -ldflags "-s -w -X cpa-kaname/internal/plugin.Version=${VERSION}" \
+              -tags cshared -buildmode=c-shared \
+              -o "${OUT_DIR}/${LIB_NAME}" ./cmd/cpa-kaname
+          fi
           ZIP_NAME="cpa-kaname_${VERSION}_${{ matrix.goos }}_${{ matrix.goarch }}.zip"
-          if [ "${{ matrix.goos }}" = "windows" ]; then
+          if [ "${{ matrix.runner }}" = "windows-latest" ]; then
             powershell -Command "Compress-Archive -Path '${OUT_DIR}/${LIB_NAME}' -DestinationPath '${ZIP_NAME}'"
           else
             (cd "$OUT_DIR" && zip -j "../${ZIP_NAME}" "${LIB_NAME}")
