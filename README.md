@@ -11,7 +11,7 @@ A downstream API key, weekly quota, and real-time token usage management plugin 
 - **Non-Exclusive Frontend Auth**: Never intercepts requests when no keys are configured, when a request has no API key, or when a request uses CPA native `api-keys` or another plugin's key.
 - **Interactive Token Usage Analytics**: Slide-over token detail drawer and global usage overview with `1h / 2h / 6h / 24h / 7d` 5-minute time-series histograms (hover & keyboard navigation, failure bands, 4-way token breakdown, and per-model split).
 - **Cache-Aware Pricing Table**: Distinguishes OpenAI/Codex/Gemini (cached tokens as a subset of input) from Claude (additive input + cache read/write), with exact, date-stripped, and prefix wildcard matching plus per-call pricing.
-- **Standalone Personal Usage Page**: Team members can check their own remaining weekly quota and usage history without an admin management key via:
+- **Dedicated Personal Usage Lookup View**: Look up one token's remaining weekly quota and usage history by entering its full `cpa_…` key via the dedicated page (backed by the management-authenticated `POST /v0/management/plugins/cpa-kaname/personal-usage` route, reusing the CPA panel management session on the same origin while keeping `/v0/resource/plugins/...` strictly static-only):
   ```text
   https://<your-cpa-host>/v0/resource/plugins/cpa-kaname/index.html?view=my-usage
   ```

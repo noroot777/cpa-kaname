@@ -11,7 +11,7 @@
 - **非排他前端鉴权**：插件内无 key、请求未带 key、或使用 CPA 原生 `api-keys` / 其他插件 key 时，本插件立即放行，绝不误拦或接管非本插件流量。
 - **实时 Token 用量分析**：支持全员「用量概览」与单成员右侧详情抽屉，提供 `1h / 2h / 6h / 24h / 7d` 交互式请求时间分布图（悬浮与方向键检视、失败标记、四项 Token 拆分及模型费用占比）。
 - **缓存感知模型计价表**：自动区分 OpenAI/Codex/Gemini（缓存为输入子集）与 Claude（缓存与输入累加）计费语义，支持精确、去日期与通配符匹配及按次计费。
-- **独立个人用量查询页**：成员无需管理密钥，直接打开以下地址输入自己的完整 `cpa_…` Key 即可自助查看本周剩余额度与调用明细：
+- **独立个人用量查询页**：可直接打开以下独立页面，输入完整 `cpa_…` Key 查看该令牌的本周剩余额度与调用明细（接口走受 CPA 管理密钥鉴权保护的 `POST /v0/management/plugins/cpa-kaname/personal-usage`，同源自动复用面板管理会话，`/v0/resource/plugins/...` 保持纯静态）：
   ```text
   https://<你的-cpa-地址>/v0/resource/plugins/cpa-kaname/index.html?view=my-usage
   ```
