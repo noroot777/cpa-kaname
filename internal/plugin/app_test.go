@@ -274,7 +274,75 @@ func TestSchedulerRecoversTransientErrorCandidateInsteadOfDeadlocking(t *testing
 		t.Fatalf("expected err-pro.json selected for recovery, got %+v", pickedErrOnly)
 	}
 
-	// 3. Permanently disabled or revoked candidates remain hard-blocked (503).
+	// 3. Zero/negative-weight healthy candidates (via top-level Weight, Attributes.weight, or
+	// Metadata.weight) must NOT block fallback to a positive-weight recoverable candidate,
+	// under both globalWRR=true and globalWRR=false.
+	zeroHealthyCases := []struct {
+		name string
+		cand SchedulerAuthCandidate
+	}{
+		{
+			name: "top_level_zero",
+			cand: SchedulerAuthCandidate{ID: "zero-pro.json", Provider: "codex", Status: "active", Weight: 0, Priority: 10, Attributes: map[string]string{"plan_type": "pro"}},
+		},
+		{
+			name: "top_level_negative",
+			cand: SchedulerAuthCandidate{ID: "neg-pro.json", Provider: "codex", Status: "active", Weight: -2, Priority: 10, Attributes: map[string]string{"plan_type": "pro"}},
+		},
+		{
+			name: "attr_zero",
+			cand: SchedulerAuthCandidate{ID: "attr-zero.json", Provider: "codex", Status: "active", Priority: 10, Attributes: map[string]string{"plan_type": "pro", "weight": "0"}},
+		},
+		{
+			name: "meta_zero",
+			cand: SchedulerAuthCandidate{ID: "meta-zero.json", Provider: "codex", Status: "active", Priority: 10, Attributes: map[string]string{"plan_type": "pro"}, Metadata: map[string]any{"weight": 0}},
+		},
+	}
+	for _, wrr := range []bool{true, false} {
+		curSettings := app.Store().Settings()
+		curSettings.GlobalWeightedRoundRobin = wrr
+		if _, err := app.Store().UpdateSettings(curSettings, nil); err != nil {
+			t.Fatalf("update wrr=%v: %v", wrr, err)
+		}
+		for _, tc := range zeroHealthyCases {
+			reqZero := pickBoth
+			reqZero.Candidates = []SchedulerAuthCandidate{
+				tc.cand,
+				{ID: "err-pro.json", Provider: "codex", Status: "error", Weight: 1, Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+			}
+			rawZ, _ := json.Marshal(reqZero)
+			respZ, err := app.HandleMethod(MethodSchedulerPick, rawZ)
+			if err != nil {
+				t.Fatalf("wrr=%v %s err: %v", wrr, tc.name, err)
+			}
+			var envZ Envelope
+			_ = json.Unmarshal(respZ, &envZ)
+			if envZ.Error != nil {
+				t.Fatalf("wrr=%v %s must fall back to err-pro.json, got error=%+v", wrr, tc.name, envZ.Error)
+			}
+			var pickedZ SchedulerPickResponse
+			_ = json.Unmarshal(envZ.Result, &pickedZ)
+			if !pickedZ.Handled || pickedZ.AuthID != "err-pro.json" {
+				t.Fatalf("wrr=%v %s expected err-pro.json, got %+v", wrr, tc.name, pickedZ)
+			}
+		}
+	}
+
+	// 4. All in-scope candidates having non-positive weight still returns 503.
+	pickAllZero := pickBoth
+	pickAllZero.Candidates = []SchedulerAuthCandidate{
+		{ID: "zero-pro.json", Provider: "codex", Status: "active", Weight: 0, Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+		{ID: "err-zero.json", Provider: "codex", Status: "error", Weight: 0, Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+	}
+	rawAllZero, _ := json.Marshal(pickAllZero)
+	respAllZero, _ := app.HandleMethod(MethodSchedulerPick, rawAllZero)
+	var envAllZero Envelope
+	_ = json.Unmarshal(respAllZero, &envAllZero)
+	if envAllZero.Error == nil || envAllZero.Error.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when all in-scope candidates have weight<=0, got %+v", envAllZero)
+	}
+
+	// 5. Permanently disabled or revoked candidates remain hard-blocked (503).
 	pickDisabled := pickBoth
 	pickDisabled.Candidates = []SchedulerAuthCandidate{
 		{ID: "disabled-pro.json", Provider: "codex", Status: "disabled", Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},

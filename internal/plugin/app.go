@@ -263,6 +263,7 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 
 	healthy := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
 	recoverable := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
+	scopeMatched := 0
 	for _, c := range req.Candidates {
 		if candidateHardBlocked(c.Status) {
 			continue
@@ -276,11 +277,20 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		if group != "" && !strings.EqualFold(candidateGroup(c), group) {
 			continue
 		}
+		scopeMatched++
+		// Enforce positive weight BEFORE pool partitioning so a zero/negative-weight
+		// healthy candidate never blocks fallback to a positive-weight recoverable candidate.
+		if candidateWeight(c) <= 0 {
+			continue
+		}
 		if candidateHealthy(c.Status) {
 			healthy = append(healthy, c)
 		} else {
 			recoverable = append(recoverable, c)
 		}
+	}
+	if scopeMatched == 0 {
+		return ErrorEnvelope("auth_not_found", "cpa-kaname: no usable upstream account matches token scope", http.StatusServiceUnavailable), nil
 	}
 	matched := healthy
 	if len(matched) == 0 {
@@ -289,16 +299,13 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		matched = recoverable
 	}
 	if len(matched) == 0 {
-		return ErrorEnvelope("auth_not_found", "cpa-kaname: no usable upstream account matches token scope", http.StatusServiceUnavailable), nil
+		return ErrorEnvelope("auth_not_found", "cpa-kaname: matched credentials have non-positive weight", http.StatusServiceUnavailable), nil
 	}
 
 	maxPriority := 0
 	prioritySet := false
 	weighted := make([]SchedulerAuthCandidate, 0, len(matched))
 	for _, c := range matched {
-		if candidateWeight(c) <= 0 {
-			continue
-		}
 		if !prioritySet || c.Priority > maxPriority {
 			maxPriority = c.Priority
 			prioritySet = true
@@ -307,9 +314,6 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		if c.Priority == maxPriority {
 			weighted = append(weighted, c)
 		}
-	}
-	if len(weighted) == 0 {
-		return ErrorEnvelope("auth_not_found", "cpa-kaname: matched credentials have non-positive weight", http.StatusServiceUnavailable), nil
 	}
 
 	var picked SchedulerAuthCandidate
