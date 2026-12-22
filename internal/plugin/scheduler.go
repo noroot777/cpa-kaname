@@ -76,9 +76,27 @@ func pickHighestWeight(candidates []SchedulerAuthCandidate) SchedulerAuthCandida
 	return best
 }
 
-func candidateUsable(status string) bool {
-	s := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(status)))
-	switch s {
+func normalizeCandidateStatus(status string) string {
+	return strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(status)))
+}
+
+// candidateHardBlocked returns true only for permanently disabled/revoked credentials
+// that must never be selected even as a recovery fallback.
+func candidateHardBlocked(status string) bool {
+	switch normalizeCandidateStatus(status) {
+	case "disabled", "revoked":
+		return true
+	default:
+		return false
+	}
+}
+
+// candidateHealthy returns true when the candidate has no transient error/cooldown flag.
+// Note: CPA keeps auth.Status == "error" after a single transient upstream 5xx until a
+// subsequent request succeeds, so callers should prefer healthy candidates first and fall
+// back to non-hard-blocked candidates CPA explicitly offered in req.Candidates.
+func candidateHealthy(status string) bool {
+	switch normalizeCandidateStatus(status) {
 	case "disabled", "error", "expired", "revoked", "invalid", "unavailable",
 		"cooldown", "cooling_down", "quota_exhausted", "exhausted", "blocked":
 		return false

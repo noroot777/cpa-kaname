@@ -216,3 +216,77 @@ func TestSchedulerAccountAndGroupScoping(t *testing.T) {
 		t.Fatalf("no-key request must never authenticate via plugin")
 	}
 }
+
+func TestSchedulerRecoversTransientErrorCandidateInsteadOfDeadlocking(t *testing.T) {
+	app := setupTestApp(t)
+	_, plain, err := app.Store().CreateToken(store.CreateTokenInput{
+		Name:            "Pro Member",
+		CredentialGroup: "pro",
+	})
+	if err != nil {
+		t.Fatalf("create token: %v", err)
+	}
+
+	// 1. When both active and error candidates exist in scope, prefer the active one.
+	pickBoth := SchedulerPickRequest{
+		Provider: "codex",
+		Model:    "gpt-5.4",
+		Options: SchedulerPickOptions{
+			Headers: map[string][]string{"Authorization": {"Bearer " + plain}},
+		},
+		Candidates: []SchedulerAuthCandidate{
+			{ID: "err-pro.json", Provider: "codex", Status: "error", Priority: 10, Attributes: map[string]string{"plan_type": "pro"}},
+			{ID: "ok-pro.json", Provider: "codex", Status: "active", Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+		},
+	}
+	rawBoth, _ := json.Marshal(pickBoth)
+	respBoth, err := app.HandleMethod(MethodSchedulerPick, rawBoth)
+	if err != nil {
+		t.Fatalf("pick both: %v", err)
+	}
+	var envBoth Envelope
+	_ = json.Unmarshal(respBoth, &envBoth)
+	var pickedBoth SchedulerPickResponse
+	_ = json.Unmarshal(envBoth.Result, &pickedBoth)
+	if !pickedBoth.Handled || pickedBoth.AuthID != "ok-pro.json" {
+		t.Fatalf("expected active candidate preferred over error, got %+v", pickedBoth)
+	}
+
+	// 2. When ONLY a transient "error" candidate is offered by CPA (e.g. after a single 502),
+	// fall back to it so CPA can execute and clear sticky "error" status instead of deadlocking 503.
+	pickErrOnly := pickBoth
+	pickErrOnly.Candidates = []SchedulerAuthCandidate{
+		{ID: "err-pro.json", Provider: "codex", Status: "error", Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+	}
+	rawErrOnly, _ := json.Marshal(pickErrOnly)
+	respErrOnly, err := app.HandleMethod(MethodSchedulerPick, rawErrOnly)
+	if err != nil {
+		t.Fatalf("pick error-only: %v", err)
+	}
+	var envErrOnly Envelope
+	_ = json.Unmarshal(respErrOnly, &envErrOnly)
+	if envErrOnly.Error != nil {
+		t.Fatalf("expected fallback selection of transient error candidate, got error=%+v", envErrOnly.Error)
+	}
+	var pickedErrOnly SchedulerPickResponse
+	_ = json.Unmarshal(envErrOnly.Result, &pickedErrOnly)
+	if !pickedErrOnly.Handled || pickedErrOnly.AuthID != "err-pro.json" {
+		t.Fatalf("expected err-pro.json selected for recovery, got %+v", pickedErrOnly)
+	}
+
+	// 3. Permanently disabled or revoked candidates remain hard-blocked (503).
+	pickDisabled := pickBoth
+	pickDisabled.Candidates = []SchedulerAuthCandidate{
+		{ID: "disabled-pro.json", Provider: "codex", Status: "disabled", Priority: 1, Attributes: map[string]string{"plan_type": "pro"}},
+	}
+	rawDisabled, _ := json.Marshal(pickDisabled)
+	respDisabled, err := app.HandleMethod(MethodSchedulerPick, rawDisabled)
+	if err != nil {
+		t.Fatalf("pick disabled: %v", err)
+	}
+	var envDisabled Envelope
+	_ = json.Unmarshal(respDisabled, &envDisabled)
+	if envDisabled.Error == nil || envDisabled.Error.HTTPStatus != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when only disabled candidate exists, got %+v", envDisabled)
+	}
+}

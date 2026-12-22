@@ -261,9 +261,10 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		return OKEnvelope(SchedulerPickResponse{Handled: false})
 	}
 
-	matched := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
+	healthy := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
+	recoverable := make([]SchedulerAuthCandidate, 0, len(req.Candidates))
 	for _, c := range req.Candidates {
-		if !candidateUsable(c.Status) {
+		if candidateHardBlocked(c.Status) {
 			continue
 		}
 		if len(allowedAccounts) > 0 && !candidateMatchesAnyAccount(c, allowedAccounts) {
@@ -275,7 +276,17 @@ func (a *App) pickScheduler(raw []byte) ([]byte, error) {
 		if group != "" && !strings.EqualFold(candidateGroup(c), group) {
 			continue
 		}
-		matched = append(matched, c)
+		if candidateHealthy(c.Status) {
+			healthy = append(healthy, c)
+		} else {
+			recoverable = append(recoverable, c)
+		}
+	}
+	matched := healthy
+	if len(matched) == 0 {
+		// Fall back to transient-error/non-disabled candidates that CPA itself offered
+		// so a single upstream 5xx never deadlocks an account in sticky "error" status.
+		matched = recoverable
 	}
 	if len(matched) == 0 {
 		return ErrorEnvelope("auth_not_found", "cpa-kaname: no usable upstream account matches token scope", http.StatusServiceUnavailable), nil
